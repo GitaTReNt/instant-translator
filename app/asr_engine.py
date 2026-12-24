@@ -188,7 +188,6 @@ class DeepLClient(BaseTranslator):
         if self.key:
             try:
                 data = {
-                    "auth_key": self.key,
                     "text": txt,
                     "target_lang": self.lang,
                     "split_sentences": "0",
@@ -196,7 +195,10 @@ class DeepLClient(BaseTranslator):
                 }
                 if self.src:
                     data["source_lang"] = self.src
-                r = self._session.post(f"{self.base}/v2/translate", data=data, timeout=6)
+                # DeepL only accepts the key in this header. Sending it as an
+                # `auth_key` form field, as this client used to, now gets HTTP 403.
+                headers = {"Authorization": f"DeepL-Auth-Key {self.key}"}
+                r = self._session.post(f"{self.base}/v2/translate", data=data, headers=headers, timeout=6)
                 r.raise_for_status()
                 js = r.json()
                 out = js["translations"][0]["text"]
