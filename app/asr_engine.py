@@ -454,11 +454,12 @@ class AsrEngine(threading.Thread):
                 self.output_q.put({"src": text, "tgt": tgt, "start": abs_start, "end": abs_end})
             group.clear()
 
-        used_word_level = False
+        # `segments` is a one-shot generator that decodes as it is consumed, so
+        # every segment has to be fully handled in this single pass. Looping
+        # over it a second time yields nothing.
         for seg in segments:
             words = getattr(seg, "words", None) or []
             if words:
-                used_word_level = True
                 group = []
                 prev_end = None
                 for w in words:
@@ -471,9 +472,8 @@ class AsrEngine(threading.Thread):
                         flush_group(group)
                     prev_end = w.end or w.start or prev_end
                 flush_group(group)
-
-        if not used_word_level:
-            for seg in segments:
+            else:
+                # No word timings (the default): one caption per segment.
                 txt = (seg.text or "").strip()
                 if not txt:
                     continue
