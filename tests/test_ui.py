@@ -222,6 +222,32 @@ def test_an_engine_that_fails_to_start_is_reported_and_logged(make_window, monke
     assert "model file is corrupt" in caplog.text
 
 
+def test_an_engine_that_fails_to_start_leaves_no_output_file_open(make_window, monkeypatch, tmp_path):
+    opened = []
+
+    def broken_engine(config, sinks):
+        opened.extend([window.txt_writer, window.srt_writer])  # both files are open by now
+        raise RuntimeError("model file is corrupt")
+
+    monkeypatch.setattr(ui, "build_pipeline", broken_engine)
+    monkeypatch.setattr(QMessageBox, "critical", lambda *args: None)
+    window = make_window(
+        translator_provider="mymemory",
+        save_txt=True,
+        save_txt_path=str(tmp_path / "out.txt"),
+        save_srt=True,
+        save_srt_path=str(tmp_path / "out.srt"),
+    )
+
+    window.start()
+
+    txt, srt = opened
+    assert isinstance(txt, TxtWriter) and isinstance(srt, SrtWriter)
+    assert txt._f is None and srt._f is None  # closed, so the files are not held until the app quits
+    assert window.txt_writer is None and window.srt_writer is None
+    assert window.engine is None and window.btn_start.isEnabled()
+
+
 @pytest.mark.parametrize("mode, provider, autostart", [
     ("local", "libretranslate", True),
     ("cloud", "deepl", False),

@@ -1,4 +1,6 @@
 """WordGroupSegmenter: from what the recognizer says to caption lines."""
+import pytest
+
 from livesubs.events import Transcript, Word
 from livesubs.segmenter import WordGroupSegmenter
 
@@ -32,6 +34,22 @@ def test_a_pause_of_more_than_half_a_second_ends_the_caption_after_the_next_word
     # 0.4 s is not a pause.
     got = push((" one", 0.0, 0.25), (" two", 0.25, 0.5), (" three", 0.9, 1.25), (" four", 1.25, 1.5))
     assert [c.src for c in got] == ["one two three four"]
+
+
+def test_a_pause_of_exactly_half_a_second_is_not_a_break_and_one_just_over_it_is():
+    # The times are exact in binary, so 0.75 - 0.25 is 0.5 and not a hair more or less.
+    got = push((" one", 0.0, 0.25), (" two", 0.75, 1.0), (" three", 1.0, 1.25))
+    assert [c.src for c in got] == ["one two three"]
+
+    got = push((" one", 0.0, 0.25), (" two", 0.78125, 1.0), (" three", 1.0, 1.25))  # 0.53125 s
+    assert [c.src for c in got] == ["one two", "three"]
+
+
+@pytest.mark.parametrize("mark", [".", "!", "?", ",", ";", ":", "。", "！", "？", "，", "；", "："])
+def test_each_of_the_twelve_punctuation_marks_ends_a_caption(mark):
+    # At the end of a word, and as a token of its own.
+    got = push((" one" + mark, 0.0, 0.25), (" two", 0.25, 0.5), (mark, 0.5, 0.5), (" three", 0.5, 0.75))
+    assert [c.src for c in got] == ["one" + mark, "two" + mark, "three"]
 
 
 def test_full_width_punctuation_ends_a_caption():

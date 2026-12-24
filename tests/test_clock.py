@@ -56,9 +56,11 @@ def test_sleeping_for_no_time_or_less_does_nothing(monkeypatch):
 
 def test_monotonic_clock_sleep_really_waits():
     clock = MonotonicClock()
-    began = time.monotonic()
+    # perf_counter, not time.monotonic: on Windows before Python 3.13 the latter moves in steps of
+    # 15.6 ms, so a 10 ms wait can read as none at all. The bound leaves a millisecond for the timer.
+    began = time.perf_counter()
     clock.sleep(0.01)
-    assert time.monotonic() - began >= 0.01
+    assert time.perf_counter() - began >= 0.009
 
 
 def test_monotonic_clock_reads_time_monotonic(monkeypatch):

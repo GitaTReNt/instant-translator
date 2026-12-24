@@ -35,10 +35,16 @@ testpaths = ["tests"]
 # Lets `pytest` run from a clone that has the dependencies but not the package installed.
 pythonpath = ["."]
 addopts = "-ra"
+# A test that hangs prints every thread's stack after a minute instead of nothing at all. It is not
+# stopped: the CI jobs have a time limit for that.
+faulthandler_timeout = 60
 
 [tool.ruff]
 target-version = "py310"
 line-length = 120
+# `pip install .` leaves a copy of the package in build/. Ruff skips it in a git checkout because
+# .gitignore lists it, but not in a tree without git metadata (an unpacked archive).
+extend-exclude = ["build"]
 
 [tool.ruff.lint]
 # pyflakes, the pycodestyle checks that catch real mistakes, and bugbear.

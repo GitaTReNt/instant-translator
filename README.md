@@ -14,6 +14,7 @@ python -m venv .venv
 source .venv/bin/activate
 # Windows PowerShell
 # .venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip   # an editable install of this project needs pip 21.3 or newer
 pip install -e .
 ```
 

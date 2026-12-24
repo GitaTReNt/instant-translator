@@ -2,7 +2,10 @@
 
 The tests need no microphone, display, Whisper model or network access.
 """
+import atexit
 import os
+import shutil
+import site
 import sys
 import tempfile
 
@@ -14,6 +17,11 @@ import requests
 # Support; there the tests may create an empty GuiLiveSubs folder but never
 # write into it.)
 _PROFILE = tempfile.mkdtemp(prefix="livesubs-tests-")
+atexit.register(shutil.rmtree, _PROFILE, ignore_errors=True)  # or every run leaves one behind
+# On Windows, Python also finds the per-user site-packages folder through APPDATA. The interpreters
+# some tests start inherit this environment and must still find packages installed with
+# `pip install --user`, so they are told where this interpreter looked before APPDATA is changed.
+os.environ["PYTHONUSERBASE"] = site.getuserbase()
 os.environ["XDG_CONFIG_HOME"] = _PROFILE
 os.environ["APPDATA"] = _PROFILE
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

@@ -1,0 +1,8 @@
+# What goes into the source distribution besides the package, pyproject.toml, README.md and LICENSE.
+
+# The conda route in the README needs this file.
+include environment.yml
+
+# By default setuptools packs tests/test_*.py but neither tests/conftest.py nor tests/data, and a test
+# suite without them cannot pass. The tests are run from a clone of the repository.
+prune tests

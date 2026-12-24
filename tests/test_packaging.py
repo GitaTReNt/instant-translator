@@ -5,6 +5,7 @@ fixture in conftest.py that blocks sounddevice and faster_whisper does not reach
 an eager import that crept back in would show up here.
 """
 import os
+import site
 import subprocess
 import sys
 
@@ -13,9 +14,9 @@ import pytest
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def run_python(*args):
+def run_python(*args, env=None):
     return subprocess.run(
-        [sys.executable, *args], cwd=REPO_ROOT, capture_output=True, text=True, timeout=120
+        [sys.executable, *args], cwd=REPO_ROOT, capture_output=True, text=True, timeout=120, env=env
     )
 
 
@@ -59,3 +60,43 @@ def test_python_m_livesubs_bench_help_prints_the_usage_and_exits_cleanly():
     assert result.returncode == 0, result.stderr
     assert result.stdout.startswith("usage: livesubs-bench")
     assert "--script" in result.stdout and "--realtime" in result.stdout
+
+
+# ---------------------------------------------------------------- the test session's own environment
+
+def test_a_child_interpreter_looks_for_per_user_packages_where_this_one_does():
+    # conftest.py points APPDATA at a throwaway folder, and on Windows that alone would move the
+    # child's per-user site-packages there: every test above would fail on numpy or PyQt6 where the
+    # dependencies were installed with `pip install --user`.
+    result = run_python("-c", "import os, site; print(os.environ.get('PYTHONUSERBASE')); print(site.getuserbase())")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [site.getuserbase(), site.getuserbase()]
+
+
+def test_the_throwaway_profile_of_a_test_session_is_removed_when_it_ends(tmp_path):
+    # What a pytest run does on start-up: import conftest.py, then the package, which creates its
+    # settings folder inside the profile.
+    code = (
+        "import sys\n"
+        "sys.path.insert(0, 'tests')\n"
+        "import conftest\n"
+        "import livesubs.settings\n"
+        "print(conftest._PROFILE)\n"
+        "print(livesubs.settings.SETTINGS_PATH)\n"
+    )
+    temp = str(tmp_path)
+    result = run_python("-c", code, env=dict(os.environ, TMPDIR=temp, TEMP=temp, TMP=temp))
+
+    assert result.returncode == 0, result.stderr
+    profile, settings_path = result.stdout.splitlines()
+    assert os.path.dirname(profile) == temp and os.path.basename(profile).startswith("livesubs-tests-")
+    if sys.platform != "darwin":  # on macOS the settings folder is always in ~/Library
+        assert os.path.dirname(os.path.dirname(settings_path)) == profile  # it was in use, not just made
+    assert os.listdir(temp) == []
+
+
+def test_a_test_that_hangs_gets_the_stack_of_every_thread_printed(pytestconfig):
+    # faulthandler_timeout in pyproject.toml. Without it a test stuck in a join() or on a queue shows
+    # nothing at all, here or in the CI log, until somebody kills the run.
+    assert 0 < float(pytestconfig.getini("faulthandler_timeout") or 0) <= 120

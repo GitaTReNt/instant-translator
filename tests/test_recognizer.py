@@ -57,6 +57,31 @@ def test_accept_decodes_a_segment_only_when_it_is_asked_for():
     assert len(rec.model.calls) == 1
 
 
+def test_the_model_gets_the_samples_scaled_to_floats_and_the_cheapest_decoding_options():
+    pcm16 = np.array([-32768, 0, 16384, 32767], dtype=np.int16).tobytes()
+
+    for rec, expected in [
+        (recognizer([], language="en"), {"word_timestamps": False, "language": "en"}),
+        (recognizer([], language="ja", word_timestamps=True), {"word_timestamps": True, "language": "ja"}),
+        (recognizer([], language=None), {"word_timestamps": False}),  # no language: Whisper detects it
+        (recognizer([], language=""), {"word_timestamps": False}),
+    ]:
+        assert list(rec.accept(AudioChunk(pcm16, end=END))) == []
+
+        ((samples, kwargs),) = rec.model.calls
+        # Whisper wants float32 between -1 and 1; int16 full scale is 32768.
+        assert samples.dtype == np.float32
+        assert samples.tolist() == [-1.0, 0.0, 0.5, 32767 / 32768]
+        # All of it: a wider beam, the model's own voice detection or conditioning on earlier text
+        # would each change the captions or the CPU load without any other test noticing.
+        assert kwargs == {
+            "beam_size": 1,
+            "vad_filter": False,
+            "condition_on_previous_text": False,
+            **expected,
+        }
+
+
 def test_transcripts_are_anchored_to_the_chunk_and_keep_the_models_relative_times():
     rec = recognizer([Seg(" Hello.", 0.25, 0.75, None), Seg(None, None, 0.5, None)])
 

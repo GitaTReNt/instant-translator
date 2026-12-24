@@ -15,6 +15,7 @@ jobs:
   test:
     name: Lint and test (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    timeout-minutes: 10      # the suite takes seconds; a hung test must fail the job, not hold it for hours
     strategy:
       fail-fast: false
       matrix:
@@ -64,6 +65,7 @@ jobs:
   real-model:
     name: Real Whisper model on a recording
     runs-on: ubuntu-latest
+    timeout-minutes: 15      # includes the model download on a run without the cache
     steps:
       - uses: actions/checkout@v6
 
