@@ -35,6 +35,9 @@ python app/main.py --mode local
 
 # cloud mode (switch to DeepL)
 python app/main.py --mode cloud
+
+# write debug-level detail to the log
+python app/main.py --debug
 ```
 
 ## 3) options
@@ -55,3 +58,19 @@ python app/main.py --mode cloud
   - Install local service package if needed: `pip install libretranslate`
 - Scrolling display: Adjustable maximum lines and font size
 - Save: Check TXT/SRT and select file path
+
+## 4) logs
+If captions or translations stop appearing, look at `livesubs.log`, which sits next to `settings.json`:
+- Windows: `%APPDATA%\GuiLiveSubs\`
+- macOS: `~/Library/Application Support/GuiLiveSubs/`
+- Linux: `~/.config/GuiLiveSubs/`
+
+Translation failures are logged by error type and HTTP status only (for example `DeepL request failed: HTTP 403`), so the log does not record what was said or your API key. The file rotates at 1 MB.
+
+## 5) development
+```bash
+pip install -r requirements-dev.txt
+pytest
+ruff check .
+```
+The tests need no microphone, display, Whisper model or network access. On Linux, `sounddevice` needs the PortAudio library (`sudo apt-get install libportaudio2`) to run the app; the tests run without it.
