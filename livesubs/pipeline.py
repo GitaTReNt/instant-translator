@@ -112,8 +112,12 @@ class Pipeline:
             threading.Thread(target=self._capture_loop, daemon=True, name="audio-capture"),
             threading.Thread(target=self._worker_loop, daemon=True, name="transcribe"),
         ]
-        for thread in self._threads:
-            thread.start()
+        try:
+            for thread in self._threads:
+                thread.start()
+        except BaseException:
+            self.stop()  # the caller gets the error and may drop the pipeline: a thread that did start must not stay
+            raise
 
     def stop(self) -> None:
         self.source.stop()  # frames() returns, the capture thread ends, and the worker follows it
@@ -127,8 +131,11 @@ class Pipeline:
             for chunk in self._chunks():
                 self._push_chunk(chunk)
         except Exception as e:
-            self.capture_error = e  # for whoever joins; the thread still ends with its traceback, as before
-            raise
+            self.capture_error = e  # for whoever joins
+            # Reported from here, as for a thread that died of it, and then kept without its traceback:
+            # the frames in it hold this pipeline, and the two would keep each other and the model alive.
+            threading.excepthook(threading.ExceptHookArgs((type(e), e, e.__traceback__, threading.current_thread())))
+            e.__traceback__ = None
         finally:
             self._capture_done.set()  # no more audio will come: the worker finishes what is queued and ends
 

@@ -1,7 +1,10 @@
 """Pipeline: the same components run on the calling thread (run) and on two threads (start/stop/join)."""
+import gc
 import logging
 import threading
 import time
+import traceback
+import weakref
 
 import pytest
 
@@ -484,11 +487,62 @@ def test_an_error_in_the_capture_thread_is_reported_under_its_name_and_the_worke
 
     assert_ended(pipeline)
     assert isinstance(pipeline.capture_error, OSError)
-    # Not swallowed: the thread dies with its traceback, which the app's excepthook writes to the log.
+    # Not swallowed: it is reported with its traceback, which the app's excepthook writes to the log.
     assert reported == [("audio-capture", pipeline.capture_error)]
     # The chunk that was cut before the error is still transcribed, and then the worker ends by itself.
     assert [c.src for c in finished(out)] == ["c1."]
     assert ended == [2]
+
+
+def test_the_report_of_a_capture_error_shows_the_way_it_came(monkeypatch):
+    class BrokenSource(ListSource):
+        def frames(self):
+            raise OSError("could not open the microphone")
+            yield
+
+    reported = []
+    monkeypatch.setattr(
+        threading,
+        "excepthook",
+        lambda args: reported.append([f.f_code.co_name for f, _ in traceback.walk_tb(args.exc_traceback)]),
+    )
+    pipeline = make_pipeline(source=BrokenSource([]))
+
+    pipeline.start()
+    pipeline.join(5)
+
+    # What the log needs to say where the microphone failed: the pipeline's own frames, down to the source's.
+    assert len(reported) == 1
+    assert reported[0][-3:] == ["_capture_loop", "_chunks", "frames"]
+
+
+def test_a_start_that_cannot_start_its_second_thread_does_not_leave_the_first_running(monkeypatch):
+    class Endless(ListSource):
+        def frames(self):
+            while not self.stopped.is_set():
+                time.sleep(0.002)
+                yield frame(1)
+
+    start_thread = threading.Thread.start
+
+    def start_unless_transcribe(thread):
+        if thread.name == "transcribe":
+            raise RuntimeError("can't start new thread")
+        start_thread(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", start_unless_transcribe)
+    pipeline = make_pipeline(source=Endless([]))
+
+    with pytest.raises(RuntimeError, match="can't start new thread"):
+        pipeline.start()
+
+    # The caller got the error and may drop the pipeline: nobody is left to stop the microphone.
+    capture = pipeline._threads[0]
+    assert capture.name == "audio-capture" and capture.ident is not None  # it had started
+    capture.join(2)
+    ended_by_itself = not capture.is_alive()
+    pipeline.stop()  # so that a failure here does not leave the thread to the tests that follow
+    assert ended_by_itself
 
 
 def run_inline(pipeline):
@@ -499,6 +553,46 @@ def run_threaded(pipeline):
     pipeline.start()
     pipeline.join(5)
     assert_ended(pipeline)
+
+
+@pytest.fixture
+def no_gc():
+    """Without the cyclic collector: what is still alive after its last reference went is held by a cycle."""
+    was_enabled = gc.isenabled()
+    gc.disable()
+    yield
+    if was_enabled:
+        gc.enable()
+
+
+@pytest.mark.parametrize("run", [run_inline, run_threaded])
+def test_a_pipeline_whose_capture_failed_is_freed_with_its_recognizer_when_it_is_dropped(run, monkeypatch, no_gc):
+    class BrokenSource(ListSource):
+        def frames(self):
+            yield frame(1)
+            raise OSError("could not open the microphone")
+
+    monkeypatch.setattr(threading, "excepthook", lambda args: None)
+    recognizer = FakeRecognizer()  # stands for the model: the largest thing a pipeline holds
+    alive = weakref.ref(recognizer)
+    pipeline = make_pipeline(source=BrokenSource([]), recognizer=recognizer)
+    del recognizer
+
+    if run is run_inline:
+        try:
+            run(pipeline)
+        except OSError:
+            pass
+        else:
+            pytest.fail("the inline run raises what the source raised")
+    else:
+        run(pipeline)
+        assert isinstance(pipeline.capture_error, OSError)
+    assert alive() is not None
+
+    del pipeline  # Stop, in the app: the next Start loads another model
+
+    assert alive() is None
 
 
 def test_both_ways_of_running_give_the_same_captions():
