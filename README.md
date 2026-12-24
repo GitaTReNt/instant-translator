@@ -91,4 +91,5 @@ For each caption, `spoken` is when its words were said, `heard` when the last au
 - Translation: none by default, so a run spends no API quota. `--translate-cost 0.4` shows what a translation call of 0.4 s per caption costs, without a key or the network; `--translate` uses the configured translator.
 - Clock: simulated by default. It runs at real speed while the pipeline computes and jumps over the waiting for speech, so a run takes as long as the computing does. `--realtime` plays the file at real speed through the threaded pipeline, as the app runs it, as a cross-check.
 - Numbers compare between runs on one machine, not between machines.
+- To try it without a recording of your own: `livesubs-bench tests/data/classroom_en.wav` runs a 13 s clip of synthetic speech that comes with the repository (`tests/data/README.md` says what is in it). The first run downloads the Whisper model, as the app does.
 - The table and the JSON report contain the caption text; `--no-text` leaves it out. `livesubs-bench --help` lists the other options.

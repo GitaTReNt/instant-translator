@@ -58,3 +58,51 @@ jobs:
 
       - name: Test
         run: pytest
+
+  # The unit tests use stand-ins for the speech model. This job is the one place where a real
+  # Whisper model runs through the pipeline, on a 13 s clip of synthetic speech (tests/data/README.md).
+  real-model:
+    name: Real Whisper model on a recording
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Keep the downloaded model between runs
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/huggingface
+          key: whisper-tiny.en
+
+      - name: Install the package
+        run: python -m pip install .
+
+      - name: Default settings (one caption per segment)
+        run: livesubs-bench tests/data/classroom_en.wav --json default.json
+
+      - name: Word timestamps (captions cut from word groups)
+        run: >
+          livesubs-bench tests/data/classroom_en.wav --json words.json
+          --set low_power_mode=false --set word_timestamps=true
+
+      - name: Check what was recognized
+        run: |
+          python - <<'EOF'
+          import json
+
+          for name in ("default.json", "words.json"):
+              report = json.load(open(name))
+              text = " ".join(row["src"] for row in report["captions"]).lower()
+              print(f"{name}: {len(report['captions'])} captions: {text}")
+              assert report["run"]["failed_chunks"] == 0, report["run"]
+              assert report["pipeline"]["recognizer"]["name"] == "WhisperRecognizer", report["pipeline"]
+              for word in ("morning", "sunlight", "steps"):
+                  assert word in text, f"{word!r} was not recognized in {name}"
+          words = json.load(open("words.json"))["summary"]["word_lag_s"]
+          assert words and words["n"] >= 20, words  # 28 words are spoken; the word path timed most of them
+          EOF
