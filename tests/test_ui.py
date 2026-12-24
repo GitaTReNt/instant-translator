@@ -6,6 +6,7 @@ pytest.importorskip("PyQt6.QtWidgets", reason="PyQt6 is not installed", exc_type
 from PyQt6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
 from livesubs import settings, ui  # noqa: E402
+from livesubs.events import Caption  # noqa: E402
 from livesubs.srt_writer import SrtWriter, TxtWriter  # noqa: E402
 
 
@@ -38,8 +39,9 @@ class FakeEngine:
 
     created = []
 
-    def __init__(self, **kwargs):
-        self.kwargs = kwargs
+    def __init__(self, config, sinks):
+        self.config = config
+        self.sinks = sinks
         self.started = False
         self.stopped = False
         FakeEngine.created.append(self)
@@ -54,12 +56,12 @@ class FakeEngine:
 @pytest.fixture
 def fake_engine(monkeypatch):
     FakeEngine.created = []
-    monkeypatch.setattr(ui, "AsrEngine", FakeEngine)
+    monkeypatch.setattr(ui, "build_pipeline", FakeEngine)
     return FakeEngine
 
 
 def caption(src="Hello world.", tgt="你好，世界。", start=10.0, end=11.5):
-    return {"src": src, "tgt": tgt, "start": start, "end": end}
+    return Caption(1, src, start, end, tgt=tgt, tgt_final=True)
 
 
 def test_a_caption_from_the_engine_is_shown_and_saved(make_window, tmp_path):
@@ -113,6 +115,37 @@ def test_the_overlay_keeps_only_the_newest_lines(make_window):
     assert window.overlay.tgt_view.toPlainText().split() == ["行", "3", "行", "4", "行", "5"]
 
 
+def test_a_caption_that_is_not_complete_is_neither_shown_nor_saved(make_window, tmp_path):
+    # Every caption arrives twice: with its source text only, then with its translation.
+    window = make_window()
+    window.txt_writer = TxtWriter(str(tmp_path / "out.txt"))
+    window.txt_writer.open()
+    window.srt_writer = SrtWriter(str(tmp_path / "out.srt"), session_start_monotonic=9.0)
+    window.srt_writer.open()
+
+    window.output_q.put(Caption(1, "Hello world.", 10.0, 11.5))  # no translation yet
+    window.output_q.put(Caption(2, "Hello wor", 10.0, 11.0, tgt="你好", src_final=False, tgt_final=True))  # tentative
+    window._drain()
+
+    assert window.output_q.empty()
+    assert window.overlay.src_view.toPlainText() == ""
+    assert window.overlay.tgt_view.toPlainText() == ""
+    assert (tmp_path / "out.txt").read_text(encoding="utf-8").splitlines()[1:] == []
+    assert (tmp_path / "out.srt").read_text(encoding="utf-8") == ""
+
+    window.output_q.put(Caption(1, "Hello world.", 10.0, 11.5))
+    window.output_q.put(caption())  # the complete revision, behind an incomplete one in the same pass
+    window._drain()
+    window._close_writers()
+
+    assert window.overlay.src_view.toPlainText().strip() == "Hello world."
+    assert window.overlay.tgt_view.toPlainText().strip() == "你好，世界。"
+    assert (tmp_path / "out.txt").read_text(encoding="utf-8").splitlines()[1:] == ["Hello world.", "你好，世界。"]
+    assert (tmp_path / "out.srt").read_text(encoding="utf-8") == (
+        "1\n00:00:01,000 --> 00:00:02,500\nHello world.\n你好，世界。\n\n"
+    )
+
+
 def test_start_with_default_settings_runs_the_low_power_configuration(make_window, fake_engine):
     window = make_window(translator_provider="mymemory")
 
@@ -121,11 +154,11 @@ def test_start_with_default_settings_runs_the_low_power_configuration(make_windo
     (engine,) = fake_engine.created
     assert engine.started
     assert window.engine is engine
-    assert engine.kwargs["model_name"] == "tiny.en"
-    assert engine.kwargs["word_timestamps"] is False  # low-power mode forces this off
-    assert engine.kwargs["min_chunk_ms"] == 900
-    assert engine.kwargs["max_sil_ms"] == 450
-    assert engine.kwargs["translator_provider"] == "mymemory"
+    assert engine.config.model_name == "tiny.en"
+    assert engine.config.word_timestamps is False  # low-power mode forces this off
+    assert engine.config.min_chunk_ms == 900
+    assert engine.config.max_sil_ms == 450
+    assert engine.config.translator_provider == "mymemory"
     assert not window.btn_start.isEnabled() and window.btn_stop.isEnabled()
 
     window.stop()
@@ -134,12 +167,22 @@ def test_start_with_default_settings_runs_the_low_power_configuration(make_windo
     assert window.btn_start.isEnabled() and not window.btn_stop.isEnabled()
 
 
+def test_start_gives_the_engine_one_sink_the_put_of_the_output_queue(make_window, fake_engine):
+    window = make_window(translator_provider="mymemory")
+
+    window.start()
+
+    (sink,) = fake_engine.created[0].sinks
+    assert sink == window.output_q.put
+    assert sink.__self__ is window.output_q
+
+
 def test_an_english_only_model_is_swapped_for_auto_detect(make_window, fake_engine):
     window = make_window(translator_provider="mymemory", source_lang="AUTO", low_power_mode=False, model_name="small.en")
 
     window.start()
 
-    assert fake_engine.created[0].kwargs["model_name"] == "small"
+    assert fake_engine.created[0].config.model_name == "small"
 
 
 def test_deepl_free_keys_go_to_the_free_endpoint(make_window, fake_engine):
@@ -147,7 +190,7 @@ def test_deepl_free_keys_go_to_the_free_endpoint(make_window, fake_engine):
 
     window.start()
 
-    assert fake_engine.created[0].kwargs["api_base"] == "https://api-free.deepl.com"
+    assert fake_engine.created[0].config.deepl_api_base == "https://api-free.deepl.com"
 
 
 def test_deepl_without_a_key_refuses_to_start(make_window, fake_engine, monkeypatch):
@@ -162,11 +205,11 @@ def test_deepl_without_a_key_refuses_to_start(make_window, fake_engine, monkeypa
 
 
 def test_an_engine_that_fails_to_start_is_reported_and_logged(make_window, monkeypatch, caplog):
-    def broken_engine(**kwargs):
+    def broken_engine(config, sinks):
         raise RuntimeError("model file is corrupt")
 
     shown = []
-    monkeypatch.setattr(ui, "AsrEngine", broken_engine)
+    monkeypatch.setattr(ui, "build_pipeline", broken_engine)
     monkeypatch.setattr(QMessageBox, "critical", lambda *args: shown.append(args[1]))
     window = make_window(translator_provider="mymemory")
 

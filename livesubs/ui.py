@@ -15,7 +15,7 @@ import queue
 import time
 
 from livesubs.settings import load_settings, save_settings
-from livesubs.asr_engine import AsrEngine
+from livesubs.engine import build_pipeline, engine_config_from_settings
 from livesubs.local_translator_service import LocalTranslatorService
 from livesubs.srt_writer import TxtWriter, SrtWriter
 
@@ -643,42 +643,8 @@ class MainWindow(QMainWindow):
             return
 
         try:
-            source_lang = self.data.get("source_lang", "EN")
-            model_name = self.data.get("model_name", "tiny.en")
-            min_chunk_ms = int(self.data.get("min_chunk_ms", 600))
-            max_sil_ms = int(self.data.get("max_sil_ms", 350))
-            cpu_threads = int(self.data.get("cpu_threads", 2))
-            word_timestamps = bool(self.data.get("word_timestamps", False))
-            low_power_mode = bool(self.data.get("low_power_mode", True))
-            if low_power_mode:
-                if model_name in {"base.en", "base"}:
-                    model_name = "tiny.en" if model_name.endswith(".en") else "tiny"
-                min_chunk_ms = max(min_chunk_ms, 900)
-                max_sil_ms = max(max_sil_ms, 450)
-                word_timestamps = False
-                if cpu_threads <= 0:
-                    cpu_threads = 2
-            if source_lang == "AUTO" and model_name.endswith(".en"):
-                model_name = model_name.replace(".en", "")
-
-            self.engine = AsrEngine(
-                output_q=self.output_q,
-                deepl_key=self.data.get("deepl_key", ""),
-                source_lang=source_lang,
-                target_lang=self.data.get("target_lang", "ZH"),
-                model_name=model_name,
-                device=self.data.get("device", "cpu"),
-                compute_type=self.data.get("compute_type", "int8"),
-                cpu_threads=cpu_threads,
-                word_timestamps=word_timestamps,
-                min_chunk_ms=min_chunk_ms,
-                max_sil_ms=max_sil_ms,
-                vad_thresh_mult=float(self.data.get("vad_thresh_mult", 2.5)),
-                api_base="https://api-free.deepl.com" if self.data.get("deepl_key", "").endswith(":fx") else "https://api.deepl.com",
-                translator_provider=provider,
-                libre_api_base=self.data.get("libre_api_base", "http://127.0.0.1:5000"),
-                libre_key=self.data.get("libre_key", ""),
-            )
+            config = engine_config_from_settings(self.data)
+            self.engine = build_pipeline(config, [self.output_q.put])
             self.engine.start()
         except Exception as e:
             log.exception("The recognition engine failed to start")
@@ -718,10 +684,14 @@ class MainWindow(QMainWindow):
                 break
 
             try:
-                st = float(item.get("start", 0.0) or 0.0)
-                et = float(item.get("end", st) or st)
-                raw_src = item.get("src", "")
-                raw_tgt = item.get("tgt", None)
+                if not item.complete:
+                    # A revision without its final translation. Today every caption arrives twice and
+                    # only the complete revision is shown; step 2 shows the others as a live line.
+                    continue
+                st = float(item.start or 0.0)
+                et = float(item.end or st)
+                raw_src = item.src
+                raw_tgt = item.tgt
                 show_src = self.data.get("show_source", True)
                 src_line = raw_src if show_src else ""
                 tgt_line = raw_tgt

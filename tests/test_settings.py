@@ -1,6 +1,7 @@
 """settings.json loading and saving."""
 import json
 import logging
+import os
 
 import pytest
 
@@ -56,3 +57,10 @@ def test_the_defaults_a_fresh_install_runs_with():
     # The combination that used to produce no captions at all; see test_captions.py.
     assert settings.DEFAULTS["low_power_mode"] is True
     assert settings.DEFAULTS["word_timestamps"] is False
+
+
+def test_the_settings_file_keeps_its_name_and_its_folder():
+    # Renaming the package must not move anyone's saved settings.
+    assert settings.APP_NAME == "GuiLiveSubs"
+    assert os.path.basename(settings.SETTINGS_PATH) == "settings.json"
+    assert os.path.basename(os.path.dirname(settings.SETTINGS_PATH)) == "GuiLiveSubs"

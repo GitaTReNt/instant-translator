@@ -2,11 +2,9 @@
 
 The tests need no microphone, display, Whisper model or network access.
 """
-import importlib
 import os
 import sys
 import tempfile
-import types
 
 import pytest
 import requests
@@ -19,32 +17,6 @@ _PROFILE = tempfile.mkdtemp(prefix="livesubs-tests-")
 os.environ["XDG_CONFIG_HOME"] = _PROFILE
 os.environ["APPDATA"] = _PROFILE
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-
-
-class _Unavailable:
-    def __init__(self, *args, **kwargs):
-        raise RuntimeError("not available in the test environment")
-
-
-def _stub_if_unusable(name, **attrs):
-    """Let app modules import where an audio/ML dependency cannot load.
-
-    Importing sounddevice starts PortAudio, so it fails with OSError when the
-    PortAudio library is missing and with its own PortAudioError when there is
-    no audio server to talk to, as on a CI runner. faster-whisper may not be
-    installed on a machine that only runs the tests. Neither is exercised
-    here: the tests drive the code around them.
-    """
-    try:
-        importlib.import_module(name)
-    except Exception:
-        module = types.ModuleType(name)
-        module.__dict__.update(attrs)
-        sys.modules[name] = module
-
-
-_stub_if_unusable("sounddevice", InputStream=_Unavailable)
-_stub_if_unusable("faster_whisper", WhisperModel=_Unavailable)
 
 
 @pytest.fixture(autouse=True)
