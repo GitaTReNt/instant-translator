@@ -1,8 +1,12 @@
 """The offline bench: exact times on a frozen clock, the metrics on hand-written revisions, the command line."""
+import io
 import json
 import logging
+import os
+import subprocess
 import sys
 import threading
+import time
 import types
 import wave
 
@@ -10,8 +14,9 @@ import numpy as np
 import pytest
 
 from livesubs import bench, engine, settings
-from livesubs.clock import SimClock
+from livesubs.clock import MonotonicClock, SimClock
 from livesubs.events import AudioChunk, Caption, Transcript, Word
+from livesubs.local_translator_service import LocalTranslatorService
 from livesubs.settings import DEFAULTS
 from livesubs.translators import DeepLClient
 
@@ -179,6 +184,15 @@ def test_translate_cost_stands_in_for_a_translator_that_takes_that_long(wav):
     assert report["summary"]["failed_translations"] == 0
 
 
+def test_the_stand_in_translator_really_waits_on_a_real_clock():
+    translator = bench.FixedCostTranslator(MonotonicClock(), 0.05)
+
+    before = time.perf_counter()
+    assert translator.translate("Hello.") == "Hello."
+
+    assert time.perf_counter() - before >= 0.03  # a lower bound only, and well under the 0.05 s asked for
+
+
 def test_time_a_translator_spends_computing_is_measured_on_the_simulated_clock(wav):
     timer = FakeTimer()
 
@@ -201,6 +215,57 @@ def test_the_default_settings_are_measured_in_low_power_mode_as_the_app_runs_the
     assert report["summary"]["captions"] == 1
     assert report["run"]["captioned_until_s"] == 2.5
     assert "1 captions; speech captioned up to 2.5 s of 4.7 s" in bench.format_table(report)
+
+
+class CountsFrames:
+    """A chunker that only counts the 20 ms frames it was given."""
+
+    def __init__(self):
+        self.frames = 0
+
+    def process(self, pcm16):
+        self.frames += 1
+        return None
+
+
+@pytest.mark.parametrize(
+    ("tail", "reported", "frames"),
+    [
+        ({}, 0.85, 278),  # 350 ms of max_sil_ms + 0.5 s; 5.55 s is 277.5 frames, the last one filled up
+        ({"tail_silence_s": 1.0}, 1.0, 285),
+        ({"tail_silence_s": 0.0}, 0.0, 235),  # the recording alone: 4.7 s
+    ],
+    ids=["from the settings", "one second", "none"],
+)
+def test_the_silence_the_report_names_is_the_silence_that_was_played(wav, tail, reported, frames):
+    chunker = CountsFrames()
+
+    report = bench.run_bench(wav, SETTINGS, chunker=chunker, recognizer=FlushingRecognizer(), timer=frozen(), **tail)
+
+    assert report["audio"]["tail_silence_s"] == reported
+    assert chunker.frames == frames
+
+
+def test_a_segmenter_passed_to_the_bench_is_the_one_that_runs(wav):
+    class Shouting:
+        """One caption per transcript, in capitals."""
+
+        def __init__(self):
+            self.options = {"style": "loud"}
+            self.made = 0
+
+        def push(self, transcript):
+            self.made += 1
+            yield Caption(self.made, transcript.text.strip().upper(), transcript.origin + transcript.start,
+                          transcript.origin + transcript.end, src_final=True, audio_end=transcript.audio_end)
+
+        def flush(self):
+            return iter(())
+
+    report = bench.run_bench(wav, SETTINGS, script=SCRIPT, segmenter=Shouting(), timer=frozen())
+
+    assert report["pipeline"]["segmenter"] == {"name": "Shouting", "style": "loud"}
+    assert [row["src"] for row in report["captions"]] == ["HELLO EVERYONE.", "LET US BEGIN."]
 
 
 # --------------------------------------------------------- the scripted recognizer
@@ -273,6 +338,61 @@ def test_the_scripted_cost_is_spent_on_every_chunk_whether_or_not_it_holds_speec
 def test_a_script_key_this_version_does_not_know_is_refused(wav):
     with pytest.raises(ValueError, match="unknown key in the script: streaming"):
         bench.run_bench(wav, SETTINGS, script=dict(SCRIPT, streaming={"lookahead_s": 0.3}))
+
+
+def segment(**changes):
+    """The script's first segment with some keys changed; a value of ... takes the key out."""
+    merged = {**SCRIPT["segments"][0], **changes}
+    return {key: value for key, value in merged.items() if value is not ...}
+
+
+@pytest.mark.parametrize(
+    ("script", "message"),
+    [
+        ([segment()], "the script must be a JSON object"),
+        ({"segments": None}, "script: 'segments' must be a list"),
+        ({"segments": {"0": segment()}}, "script: 'segments' must be a list"),
+        ({"segments": [segment(), None]}, r"script: segments\[1\] must be an object"),
+        ({"segments": [segment(text=...)]}, r"script: segments\[0\]: 'text' must be a string"),
+        ({"segments": [segment(text=7)]}, r"script: segments\[0\]: 'text' must be a string"),
+        ({"segments": [segment(), segment(end=...)]}, r"script: segments\[1\]: 'end' must be a number"),
+        ({"segments": [segment(start=...)]}, r"script: segments\[0\]: 'start' must be a number"),
+        ({"segments": [segment(start="1.0", end="2.5")]}, r"script: segments\[0\]: 'start' must be a number"),
+        ({"segments": [segment(end=True)]}, r"script: segments\[0\]: 'end' must be a number"),
+        ({"segments": [segment(start=2.5, end=1.0, words=...)]}, r"script: segments\[0\]: 'end' is before 'start'"),
+        ({"segments": [segment(start=float("nan"))]}, r"script: segments\[0\]: 'start' must be a number"),
+        ({"segments": [segment(words=None)]}, r"script: segments\[0\]: 'words' must be a list of \[text, start, end\]"),
+        ({"segments": [segment(words=[[" Hello", 1.0]])]}, r"script: segments\[0\]: 'words' must be a list of \[text"),
+        ({"segments": [segment(words=[[" Hello", None, None]])]}, r"script: segments\[0\]: 'words' must be a list of"),
+        ({"segments": [segment(words=[[1.0, 1.6, " Hello"]])]}, r"script: segments\[0\]: 'words' must be a list of"),
+        ({"segments": [segment(words=" Hello")]}, r"script: segments\[0\]: 'words' must be a list of"),
+    ],
+    ids=["a list for the script", "no list of segments", "segments by name", "an empty segment", "no text",
+         "a number for the text", "no end", "no start", "times in quotes", "true for a time", "end before start",
+         "not a number", "null for the words", "a word without its end", "a word without times", "a word back to front",
+         "a string for the words"],
+)
+def test_a_mistake_in_a_script_is_refused_before_the_run_and_not_counted_as_failed_audio(wav, script, message):
+    chunker = CountsFrames()
+
+    with pytest.raises(ValueError, match=message):
+        bench.run_bench(wav, SETTINGS, script=script, chunker=chunker, timer=frozen())
+    assert chunker.frames == 0  # refused before any audio was played
+
+
+def test_a_script_may_leave_out_what_it_does_not_need(wav):
+    # Whole numbers for times, a segment of no length, one that begins before the recording, none at all.
+    script = {"segments": [
+        {"start": 1, "end": 2, "text": " One.", "words": []},
+        {"start": 4, "end": 4, "text": " Two."},
+        {"start": -1.0, "end": 0.5, "text": " Early."},
+    ]}
+
+    report = bench.run_bench(wav, SETTINGS, script=script, timer=frozen())
+    assert [row["src"] for row in report["captions"]] == ["Early.", "One.", "Two."]
+
+    assert bench.run_bench(wav, SETTINGS, script={"segments": []}, timer=frozen())["summary"]["captions"] == 0
+    assert bench.run_bench(wav, SETTINGS, script={}, timer=frozen())["summary"]["captions"] == 0
 
 
 def test_the_word_tap_hands_transcripts_on_unchanged_and_lazily_and_notes_each_word_once():
@@ -468,6 +588,33 @@ def test_a_word_that_begins_where_the_previous_caption_ends_is_charged_to_its_ow
     assert summary["after_first_word_s"]["max"] == 2.5
 
 
+def test_when_speech_was_first_shown_is_found_the_same_way_past_the_first_256_times():
+    # One call holds every timed word of a run: more than 256 after about two minutes of speech.
+    rng = np.random.default_rng(7)
+    spans = [(start, start + rng.uniform(0.0, 4.0), start + rng.uniform(0.2, 6.0)) for start in rng.uniform(0, 60, 40)]
+    times = np.sort(rng.uniform(-1.0, 66.0, 700))
+    not_before = times + rng.uniform(-1.0, 4.0, 700)
+
+    def plain(floors):
+        """The definition, one time and one span at a time."""
+        return np.array([
+            min((at for a, b, at in spans if a <= t <= b and at >= floor), default=np.inf)
+            for t, floor in zip(times, floors, strict=True)
+        ])
+
+    shown = bench._FirstShown(spans)
+    whenever, after_given = plain(np.full(700, -np.inf)), plain(not_before)
+
+    assert np.array_equal(shown.at(times), whenever)
+    assert np.array_equal(shown.at(times, not_before=not_before), after_given)
+    # The case is not an empty one: speech that was shown and speech that never was, in the last
+    # block too, and a floor that changes the answer.
+    for expected in (whenever, after_given):
+        assert np.isfinite(expected[:256]).any() and np.isfinite(expected[512:]).any()
+        assert np.isinf(expected[:256]).any() and np.isinf(expected[512:]).any()
+    assert (after_given[512:] != whenever[512:]).any()
+
+
 # ------------------------------------------------------------ failed translations
 
 def test_the_failure_marker_is_what_the_translation_clients_really_return():
@@ -587,6 +734,85 @@ def test_no_footnote_when_no_caption_was_closed_by_the_end_of_the_audio(wav):
     assert table.splitlines()[-1].endswith("Simulated clock, one thread: cross-check with --realtime.")
 
 
+def test_the_run_figures_are_wall_time_cpu_time_and_model_load_each_from_its_own_clock(wav, monkeypatch):
+    wall, cpu = FakeTimer(), FakeTimer()
+    monkeypatch.setattr(bench, "time", types.SimpleNamespace(perf_counter=wall, process_time=cpu))
+    real_build = bench.build_pipeline
+
+    def build_pipeline(*args, **kwargs):
+        wall.spend(2.5)  # loading a model: reported on its own, not part of the run
+        cpu.spend(7.0)
+        return real_build(*args, **kwargs)
+
+    class Busy:
+        """A translator that takes a second per caption, on 0.47 of a core."""
+
+        def translate(self, text, context=""):
+            wall.spend(1.0)
+            cpu.spend(0.47)
+            return text
+
+    monkeypatch.setattr(bench, "build_pipeline", build_pipeline)
+
+    report = bench.run_bench(wav, SETTINGS, script=SCRIPT, translator=Busy(), timer=frozen())
+
+    assert report["run"] == {
+        "wall_s": 2.0,  # two captions
+        "speed": 2.35,  # 4.7 s of audio in 2.0 s
+        "cpu_s": 0.94,
+        "cpu_per_audio_s": 0.2,  # 0.94 core-seconds for 4.7 s of audio
+        "model_load_s": 2.5,
+        "failed_chunks": 0,
+        "dropped_chunks": 0,
+        "dropped_audio_s": 0.0,
+        "captioned_until_s": 4.7,
+    }
+    assert bench.format_table(report).splitlines()[-2] == (
+        "ran in 2.0 s (2.35x real time); CPU 0.2 core-s per second of audio; model load 2.5 s"
+    )
+
+
+def test_audio_the_pipeline_dropped_is_in_the_report_and_the_footer(wav, monkeypatch):
+    real_build = bench.build_pipeline
+
+    def build_pipeline(*args, **kwargs):
+        pipeline = real_build(*args, **kwargs)
+        pipeline.dropped_chunks, pipeline.dropped_audio_s = 3, 4.2604  # what a backlog leaves on the pipeline
+        return pipeline
+
+    monkeypatch.setattr(bench, "build_pipeline", build_pipeline)
+
+    report = bench.run_bench(wav, SETTINGS, script=SCRIPT, timer=frozen())
+
+    assert (report["run"]["dropped_chunks"], report["run"]["dropped_audio_s"]) == (3, 4.26)
+    assert "; 0 failed chunks, 3 dropped (4.3 s of audio); " in bench.format_table(report)
+
+
+def test_the_rows_of_the_table_are_the_times_of_the_report_each_in_its_column(wav):
+    timer = FakeTimer()
+    report = bench.run_bench(wav, SETTINGS, script=SCRIPT, translator=SlowTranslator(timer, 0.2), timer=timer)
+
+    assert bench.format_table(report).splitlines()[5:9] == [
+        "  #      spoken (s)   heard   first   final     lag +transl  text",
+        "  1    1.00-2.50       2.84    3.34    3.34    1.59    0.20  Hello everyone.",
+        "  2    3.50-4.70       5.04    5.54    5.54    1.44    0.20  Let us begin.",
+        "",
+    ]
+
+    # A row in which no two figures are the same, with more text than the column holds.
+    report["captions"] = [{
+        "id": 12, "start_s": 61.0, "end_s": 64.25, "audio_end_s": 64.6, "first_at_s": 62.1, "src_at_s": 65.5,
+        "tgt_at_s": 66.25, "src_lag_s": 1.9, "tgt_lag_s": 3.5, "closed_by_flush": True,
+        "src": "The quick brown fox jumps over the lazy dog again.", "tgt": "x", "revisions": [],
+    }]
+    assert bench.format_table(report).splitlines()[6] == (
+        " 12   61.00-64.25     64.60   62.10   65.50*   1.90    0.75  The quick brown fox jumps over the lazy dog…"
+    )
+    assert bench.format_table(report, text_width=20).splitlines()[6].endswith("  The quick brown fox…")
+    report["captions"][0]["src"] = "Exactly forty-four characters fit, like this"
+    assert bench.format_table(report).splitlines()[6].endswith("  Exactly forty-four characters fit, like this")
+
+
 # --------------------------------------------------------------------- parse_set
 
 def test_set_accepts_values_of_the_type_the_setting_has():
@@ -598,6 +824,17 @@ def test_set_accepts_values_of_the_type_the_setting_has():
     }
     assert bench.parse_set(['source_lang="JA"', "deepl_key="]) == {"source_lang": "JA", "deepl_key": ""}
     assert bench.parse_set([]) == {}
+
+
+def test_set_takes_a_value_for_a_text_setting_as_text_whatever_it_looks_like():
+    # An API key of digits, a model called 1: JSON would read a number, true or null, the setting holds text.
+    assert bench.parse_set(
+        ["libre_key=12345", "deepl_key=1e5", "model_name=1", "source_lang=null", "target_lang=true"]
+    ) == {"libre_key": "12345", "deepl_key": "1e5", "model_name": "1", "source_lang": "null", "target_lang": "true"}
+    assert bench.parse_set(['libre_key="12345"', "libre_launch_cmd=[1, 2]"]) == {
+        "libre_key": "12345",  # the JSON spelling of the same text still works
+        "libre_launch_cmd": "[1, 2]",
+    }
 
 
 @pytest.mark.parametrize(
@@ -692,6 +929,31 @@ def test_the_command_prints_the_table_and_writes_the_report(wav, script_file, tm
     assert report["summary"]["translate_s"]["mean"] >= 0.4  # the stand-in's cost, plus whatever computing took
 
 
+def test_the_options_of_the_command_reach_the_run(wav, script_file, monkeypatch, capsys):
+    report = bench.run_bench(wav, SETTINGS, script=SCRIPT, timer=frozen())
+    asked = []
+
+    def run_bench(path, settings, **options):
+        asked.append((path, settings["deepl_key"], options))
+        return report  # nothing runs: no real-time wait, no model, no translator
+
+    monkeypatch.setattr(bench, "run_bench", run_bench)
+
+    assert bench.main([wav]) == 0
+    assert bench.main([wav, "--script", script_file, "--realtime", "--translate-cost", "0.4", "--no-text"]) == 0
+    assert bench.main([wav, "--realtime", "--translate", "--set", "deepl_key=k"]) == 0
+
+    assert asked == [
+        (wav, "", {"script": None, "translate": False, "translate_cost_s": None, "realtime": False,
+                   "include_text": True}),
+        (wav, "", {"script": SCRIPT, "translate": False, "translate_cost_s": 0.4, "realtime": True,
+                   "include_text": False}),
+        (wav, "k", {"script": None, "translate": True, "translate_cost_s": None, "realtime": True,
+                    "include_text": True}),
+    ]
+    assert capsys.readouterr().out.count("lecture.wav  4.7 s") == 3  # each printed the table of what it was given
+
+
 def test_json_on_stdout_moves_the_table_to_stderr(wav, script_file, capsys):
     assert bench.main([wav, "--script", script_file, "--set", "low_power_mode=false", "--json", "-"]) == 0
 
@@ -771,9 +1033,88 @@ def test_a_translation_that_fails_gives_exit_status_1(wav, script_file, monkeypa
     assert "; 2 failed translations" in capsys.readouterr().out
 
 
+@pytest.fixture
+def libretranslate(monkeypatch):
+    """Stands in for the LibreTranslate service and its client: `answers` says whether it is up. Records
+    which address was asked, whether a translator was built, and any attempt to launch the service."""
+    state = types.SimpleNamespace(answers=True, asked=[], built=[], launched=[])
+
+    def healthcheck(self, timeout_sec=1.5):
+        state.asked.append(self.base_url)
+        return state.answers
+
+    def ensure_running(self):
+        state.launched.append(self.base_url)
+        return False, "the bench must not start the service"
+
+    def build_translator(**kwargs):
+        state.built.append((kwargs["provider"], kwargs["libre_api_base"]))
+        return SlowTranslator(FakeTimer(), 0.0)
+
+    monkeypatch.setattr(LocalTranslatorService, "healthcheck", healthcheck)
+    monkeypatch.setattr(LocalTranslatorService, "ensure_running", ensure_running)
+    monkeypatch.setattr(engine, "build_translator", build_translator)
+    return state
+
+
+def test_translate_with_libretranslate_is_refused_while_the_service_does_not_answer(
+    wav, script_file, libretranslate, capsys
+):
+    libretranslate.answers = False
+
+    # libre_autostart is the app's "start the service for me": the bench does not do that either.
+    status = bench.main([wav, "--script", script_file, "--translate", "--set", "translator_provider=libretranslate",
+                         "--set", "libre_autostart=true"])
+
+    assert status == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        "livesubs-bench: ValueError: --translate with LibreTranslate needs the service at http://127.0.0.1:5000"
+        " to answer: start it first (the bench does not), or measure with --translate-cost\n"
+    )
+    assert libretranslate.asked == ["http://127.0.0.1:5000"]
+    assert libretranslate.built == []  # no client, so no caption went to its fallback, MyMemory
+    assert libretranslate.launched == []
+
+
+def test_translate_with_libretranslate_runs_when_the_service_answers(wav, script_file, libretranslate, capsys):
+    status = bench.main([wav, "--script", script_file, "--set", "low_power_mode=false", "--translate",
+                         "--set", "translator_provider=LibreTranslate", "--set", "libre_api_base=http://127.0.0.1:5001/"])
+
+    assert status == 0
+    assert libretranslate.asked == ["http://127.0.0.1:5001"]  # the address the client will use
+    assert libretranslate.built == [("LibreTranslate", "http://127.0.0.1:5001/")]  # spelled as the factory accepts it
+    assert libretranslate.launched == []
+    assert "translator: SlowTranslator" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--set", "translator_provider=libretranslate"],
+        ["--set", "translator_provider=libretranslate", "--translate-cost", "0.3"],
+        ["--set", "translator_provider=mymemory", "--translate"],
+    ],
+    ids=["no translation", "the stand-in translator", "another translator"],
+)
+def test_the_libretranslate_service_is_only_asked_when_it_would_translate(wav, script_file, libretranslate, options):
+    libretranslate.answers = False
+
+    assert bench.main([wav, "--script", script_file, "--set", "low_power_mode=false", *options]) == 0
+
+    assert libretranslate.asked == []
+
+
 def bad_script(tmp_path):
     path = tmp_path / "bad.json"
     path.write_text(json.dumps(dict(SCRIPT, streaming={"lookahead_s": 0.3})), encoding="utf-8")
+    return str(path)
+
+
+def script_with(tmp_path, **changes):
+    path = tmp_path / "mistake.json"
+    path.write_text(json.dumps({"segments": [segment(**changes)]}), encoding="utf-8")
     return str(path)
 
 
@@ -803,6 +1144,12 @@ def picture(tmp_path):
          "livesubs-bench: ValueError: --translate with DeepL needs a key"),
         (lambda wav, script, tmp: [wav, "--script", bad_script(tmp)],
          "livesubs-bench: ValueError: unknown key in the script: streaming"),
+        (lambda wav, script, tmp: [wav, "--script", script_with(tmp, start=2.5, end=1.0)],
+         "livesubs-bench: ValueError: script: segments[0]: 'end' is before 'start'"),
+        (lambda wav, script, tmp: [wav, "--script", script_with(tmp, text=...)],
+         "livesubs-bench: ValueError: script: segments[0]: 'text' must be a string"),
+        (lambda wav, script, tmp: [wav, "--script", script_with(tmp, words=[[" Hello", None, None]])],
+         "livesubs-bench: ValueError: script: segments[0]: 'words' must be a list of [text, start, end]"),
         (lambda wav, script, tmp: [wav, "--script", str(tmp / "missing.json")],
          "livesubs-bench: FileNotFoundError: "),
         # Files the real decoder (PyAV) turns down: one that is not a recording, and a picture.
@@ -810,9 +1157,15 @@ def picture(tmp_path):
          "livesubs-bench: InvalidDataError: "),
         (lambda wav, script, tmp: [picture(tmp), "--script", script],
          "livesubs-bench: ValueError: no audio stream in "),
+        # Nowhere to write the report: said now, not after the run.
+        (lambda wav, script, tmp: [wav, "--script", script, "--json", str(tmp / "results" / "report.json")],
+         "livesubs-bench: FileNotFoundError: [Errno 2] No such file or directory: "),
+        (lambda wav, script, tmp: [wav, "--script", script, "--json", str(tmp)],
+         "livesubs-bench: IsADirectoryError: "),
     ],
-    ids=["missing audio", "bad value", "unknown setting", "translate without a key", "bad script", "missing script",
-         "not a recording", "no audio in the file"],
+    ids=["missing audio", "bad value", "unknown setting", "translate without a key", "bad script", "times swapped",
+         "segment without text", "word without times", "missing script", "not a recording", "no audio in the file",
+         "no folder for the report", "a folder for the report"],
 )
 def test_a_run_that_cannot_start_gives_exit_status_2_and_one_line_on_stderr(
     wav, script_file, tmp_path, capsys, argv, message
@@ -823,6 +1176,149 @@ def test_a_run_that_cannot_start_gives_exit_status_2_and_one_line_on_stderr(
     assert captured.out == ""  # no table of a run that did not happen
     assert captured.err.startswith(message)
     assert captured.err.count("\n") == 1
+
+
+def test_a_report_that_cannot_be_written_is_refused_before_the_run(wav, script_file, tmp_path, monkeypatch, capsys):
+    ran = []
+    real_run, real_access = bench.run_bench, os.access
+    monkeypatch.setattr(bench, "run_bench", lambda *args, **kwargs: ran.append(args) or real_run(*args, **kwargs))
+    read_only = set()
+    monkeypatch.setattr(bench.os, "access", lambda path, mode: path not in read_only and real_access(path, mode))
+    run = [wav, "--script", script_file, "--set", "low_power_mode=false", "--json"]
+    old = tmp_path / "old.json"
+    old.write_text("{}", encoding="utf-8")
+
+    read_only.add(str(old))  # a read-only file
+    assert bench.main([*run, str(old)]) == 2
+    assert capsys.readouterr().err.startswith("livesubs-bench: PermissionError: [Errno 13] ")
+    read_only.add(str(tmp_path))  # a new file in a read-only folder
+    assert bench.main([*run, str(tmp_path / "new.json")]) == 2
+    assert capsys.readouterr().err.startswith("livesubs-bench: PermissionError: [Errno 13] ")
+    assert bench.main([*run, str(tmp_path / "results" / "new.json")]) == 2
+    assert bench.main([*run, str(tmp_path)]) == 2
+    assert ran == []
+    assert old.read_text(encoding="utf-8") == "{}" and sorted(os.listdir(tmp_path)) == [
+        "lecture.wav", "old.json", "script.json",
+    ]
+
+    # Asking does not create or empty anything: a run that then fails leaves the old report as it was.
+    read_only.clear()
+    assert bench.main([str(tmp_path / "missing.wav"), "--script", script_file, "--json", str(old)]) == 2
+    assert len(ran) == 1  # this time the run was tried
+    assert old.read_text(encoding="utf-8") == "{}"
+    capsys.readouterr()
+
+    assert bench.main([*run, str(old)]) == 0  # and where the report can be written, it replaces the old one
+    assert json.loads(old.read_text(encoding="utf-8"))["schema"] == 1
+
+
+def test_a_report_that_cannot_be_written_after_the_run_is_one_line_and_exit_status_2(
+    wav, script_file, tmp_path, monkeypatch, capsys
+):
+    results = tmp_path / "results"
+    results.mkdir()
+    real_run = bench.run_bench
+
+    def run_bench(*args, **kwargs):
+        report = real_run(*args, **kwargs)
+        results.rmdir()  # the folder was there when the run began
+        return report
+
+    monkeypatch.setattr(bench, "run_bench", run_bench)
+
+    status = bench.main([wav, "--script", script_file, "--set", "low_power_mode=false",
+                         "--json", str(results / "report.json")])
+
+    assert status == 2  # not 1: that says a chunk or a translation failed
+    captured = capsys.readouterr()
+    assert captured.out.startswith("lecture.wav  4.7 s") and "2 captions; " in captured.out  # the table is not lost
+    assert captured.err.startswith("livesubs-bench: FileNotFoundError: [Errno 2] ")
+    assert captured.err.count("\n") == 1
+
+
+def cp1252_stream():
+    """What sys.stdout is when the output of a Western-locale Windows is sent to a file."""
+    return io.TextIOWrapper(io.BytesIO(), encoding="cp1252", newline="\n")
+
+
+def written(stream):
+    stream.flush()
+    return stream.buffer.getvalue().decode(stream.encoding)
+
+
+@pytest.fixture
+def japanese_script(tmp_path):
+    path = tmp_path / "japanese.json"
+    script = dict(NO_WORDS, segments=[dict(NO_WORDS["segments"][0], text=" こんにちは 😀")])
+    path.write_text(json.dumps(script, ensure_ascii=False), encoding="utf-8")
+    return str(path)
+
+
+def test_the_table_survives_an_output_that_cannot_encode_the_text(wav, japanese_script, monkeypatch):
+    stdout = cp1252_stream()
+    monkeypatch.setattr(sys, "stdout", stdout)
+
+    assert bench.main([wav, "--script", japanese_script, "--set", "low_power_mode=false"]) == 0
+
+    table = written(stdout)
+    assert r"\u3053\u3093\u306b\u3061\u306f \U0001f600" in table.splitlines()[6]  # escaped, not lost
+    assert "1 captions; " in table
+
+
+def test_json_on_stdout_is_valid_and_complete_on_an_output_that_cannot_encode_the_text(
+    wav, japanese_script, monkeypatch, capsys
+):
+    stdout = cp1252_stream()
+    monkeypatch.setattr(sys, "stdout", stdout)
+
+    assert bench.main([wav, "--script", japanese_script, "--set", "low_power_mode=false", "--json", "-"]) == 0
+
+    report = json.loads(written(stdout))
+    assert [row["src"] for row in report["captions"]] == ["こんにちは 😀"]
+    assert "こんにちは 😀" in capsys.readouterr().err  # the table, on a stderr that can show it
+
+
+def test_a_report_written_to_a_file_keeps_its_text_readable(wav, japanese_script, tmp_path, capsys):
+    out = tmp_path / "report.json"
+
+    assert bench.main([wav, "--script", japanese_script, "--set", "low_power_mode=false", "--json", str(out)]) == 0
+
+    assert '"src": "こんにちは 😀"' in out.read_text(encoding="utf-8")  # UTF-8, whatever the console's encoding
+
+
+def test_the_command_runs_on_an_output_stream_that_cannot_be_reconfigured(wav, script_file, monkeypatch):
+    stdout, stderr = io.StringIO(), io.StringIO()  # what a host program may put in place of the two streams
+    monkeypatch.setattr(sys, "stdout", stdout)
+    monkeypatch.setattr(sys, "stderr", stderr)
+
+    assert bench.main([wav, "--script", script_file, "--set", "low_power_mode=false", "--json", "-"]) == 0
+
+    assert len(json.loads(stdout.getvalue())["captions"]) == 2
+    assert stderr.getvalue().startswith("lecture.wav  4.7 s")
+
+
+def test_the_help_does_not_depend_on_docstrings_being_kept(monkeypatch, capsys):
+    monkeypatch.setattr(bench, "__doc__", None)  # what python -OO leaves of it
+
+    with pytest.raises(SystemExit) as stopped:
+        bench.main(["--help"])
+
+    assert stopped.value.code == 0
+    out = capsys.readouterr().out
+    assert out.startswith("usage: livesubs-bench")
+    # However wide the terminal is: argparse wraps the text to it.
+    assert "Offline latency bench: replay a recording through the app's own pipeline." in " ".join(out.split())
+
+
+def test_python_m_livesubs_bench_passes_the_exit_status_on(tmp_path):
+    result = subprocess.run(
+        [sys.executable, "-m", "livesubs.bench", str(tmp_path / "missing.wav")],
+        cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))), capture_output=True, text=True, timeout=120,
+    )
+
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert result.stderr.startswith("livesubs-bench: FileNotFoundError: ") and result.stderr.count("\n") == 1
 
 
 def test_translate_and_translate_cost_together_are_a_usage_error(wav, script_file, capsys):

@@ -11,13 +11,16 @@ computing does and still reports when each caption would have appeared live.
 from __future__ import annotations
 
 import argparse
+import errno
 import json
+import math
 import os
 import platform
 import sys
 import time
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict
+from numbers import Real
 from typing import Any
 
 import numpy as np
@@ -28,6 +31,7 @@ from livesubs.clock import MonotonicClock, SimClock
 from livesubs.engine import build_pipeline, engine_config_from_settings
 from livesubs.events import AudioChunk, Caption, Transcript, Word
 from livesubs.interfaces import Chunker, Clock, Recognizer, Segmenter, Translator
+from livesubs.local_translator_service import LocalTranslatorService
 from livesubs.settings import DEFAULTS, load_settings
 from livesubs.vad import EnergyVadChunker
 
@@ -91,6 +95,47 @@ class ScriptedRecognizer:
 
     def flush(self) -> Iterator[Transcript]:
         return iter(())
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, Real) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _is_list(value: Any) -> bool:
+    return isinstance(value, Sequence) and not isinstance(value, (str, bytes))
+
+
+def check_script(script: Any) -> None:
+    """Raise ValueError unless `script` is one ScriptedRecognizer can play.
+
+    A mistake that is found here ends the run before it starts. Found during the run, it would be
+    counted as audio the recognizer failed on, or come out as a caption with impossible times.
+    """
+    if not isinstance(script, Mapping):
+        raise ValueError("the script must be a JSON object")
+    unknown = sorted(set(script) - _SCRIPT_KEYS)
+    if unknown:
+        raise ValueError(f"unknown key in the script: {', '.join(unknown)}")
+    segments = script.get("segments", ())
+    if not _is_list(segments):
+        raise ValueError("script: 'segments' must be a list")
+    for i, seg in enumerate(segments):
+        where = f"script: segments[{i}]"
+        if not isinstance(seg, Mapping):
+            raise ValueError(f"{where} must be an object")
+        for key in ("start", "end"):
+            if not _is_number(seg.get(key)):
+                raise ValueError(f"{where}: '{key}' must be a number")
+        if seg["end"] < seg["start"]:
+            raise ValueError(f"{where}: 'end' is before 'start'")
+        if not isinstance(seg.get("text"), str):
+            raise ValueError(f"{where}: 'text' must be a string")
+        words = seg.get("words", ())
+        if not (_is_list(words) and all(
+            _is_list(w) and len(w) == 3 and isinstance(w[0], str) and _is_number(w[1]) and _is_number(w[2])
+            for w in words
+        )):
+            raise ValueError(f"{where}: 'words' must be a list of [text, start, end]")
 
 
 class _WordTap:
@@ -302,9 +347,7 @@ def run_bench(
         tail_silence_s = config.max_sil_ms / 1000 + 0.5  # enough for the pause rule to close the last utterance
     source = WavFileSource(path, clock, tail_silence_s=tail_silence_s)
     if script is not None:
-        unknown = sorted(set(script) - _SCRIPT_KEYS)
-        if unknown:
-            raise ValueError(f"unknown key in the script: {', '.join(unknown)}")
+        check_script(script)
         recognizer = ScriptedRecognizer(script.get("segments", ()), clock, source,
                                         cost_s=float(script.get("cost_s", 0.0)), cost_rtf=float(script.get("cost_rtf", 0.0)))
     if translator is None and translate_cost_s is not None:
@@ -442,6 +485,8 @@ def parse_set(pairs: Sequence[str]) -> dict:
         except ValueError:
             value = raw
         default = DEFAULTS[key]
+        if isinstance(default, str) and not isinstance(value, str):
+            value = raw  # text that happens to read as a JSON number, true or null: an API key of digits
         if isinstance(default, bool):
             ok = isinstance(value, bool)
         elif isinstance(default, (int, float)):
@@ -454,8 +499,27 @@ def parse_set(pairs: Sequence[str]) -> dict:
     return out
 
 
+def _check_writable(path: str) -> None:
+    """Raise what open(path, "w") would, as far as that can be told without creating or emptying the file."""
+    if os.path.isdir(path):
+        raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), path)
+    folder = os.path.dirname(os.path.abspath(path))
+    if not os.path.isdir(folder):
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
+    if not os.access(path if os.path.exists(path) else folder, os.W_OK):
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="livesubs-bench", description=__doc__.split("\n\n")[0])
+    for stream in (sys.stdout, sys.stderr):
+        # Output sent to a file on Windows is in the ANSI code page: text it lacks is written as \uXXXX
+        # instead of ending the run with an error. (A stream put in place of the real one may not have this.)
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
+    parser = argparse.ArgumentParser(
+        prog="livesubs-bench",  # the description as a literal, not from __doc__: python -OO removes docstrings
+        description="Offline latency bench: replay a recording through the app's own pipeline.",
+    )
     parser.add_argument("audio", help="recording to replay: a 16 kHz 16-bit WAV, or anything FFmpeg can decode (m4a, mp3)")
     parser.add_argument("--json", metavar="PATH", help="also write the full report as JSON ('-': JSON on stdout, table on stderr)")
     parser.add_argument("--set", metavar="KEY=VALUE", action="append", default=[],
@@ -481,25 +545,39 @@ def main(argv: Sequence[str] | None = None) -> int:
             # The app refuses to start like this; a run would report instant "translations" that all failed.
             raise ValueError("--translate with DeepL needs a key: use --saved-settings, choose another"
                              " translator_provider with --set, or measure with --translate-cost")
+        # The provider as build_translator reads it.
+        if args.translate and (settings.get("translator_provider") or "deepl").strip().lower() == "libretranslate":
+            # The app does not start like this either. A run would send every caption to MyMemory, the
+            # client's fallback, and report those calls as LibreTranslate's.
+            base = settings.get("libre_api_base", "http://127.0.0.1:5000")
+            if not LocalTranslatorService(base_url=base).healthcheck():
+                raise ValueError(f"--translate with LibreTranslate needs the service at {base} to answer: start it"
+                                 " first (the bench does not), or measure with --translate-cost")
         script = None
         if args.script:
             with open(args.script, encoding="utf-8") as f:
                 script = json.load(f)
+        if args.json and args.json != "-":
+            _check_writable(args.json)  # now, not after a long run
         report = run_bench(args.audio, settings, script=script, translate=args.translate,
                            translate_cost_s=args.translate_cost, realtime=args.realtime, include_text=not args.no_text)
     except Exception as e:
         print(f"livesubs-bench: {type(e).__name__}: {e}", file=sys.stderr)
         return 2
     table = format_table(report)
-    if args.json == "-":
-        print(table, file=sys.stderr)
-        json.dump(report, sys.stdout, ensure_ascii=False, indent=2)
-        print()
-    else:
-        print(table)
-        if args.json:
-            with open(args.json, "w", encoding="utf-8") as f:
-                json.dump(report, f, ensure_ascii=False, indent=2)
+    try:
+        if args.json == "-":
+            print(table, file=sys.stderr)
+            json.dump(report, sys.stdout, indent=2)  # ASCII only: complete and valid in whatever encoding stdout has
+            print()
+        else:
+            print(table)
+            if args.json:
+                with open(args.json, "w", encoding="utf-8") as f:
+                    json.dump(report, f, ensure_ascii=False, indent=2)
+    except OSError as e:  # what _check_writable could not foresee
+        print(f"livesubs-bench: {type(e).__name__}: {e}", file=sys.stderr)
+        return 2
     return 1 if report["run"]["failed_chunks"] or report["summary"]["failed_translations"] else 0
 
 
