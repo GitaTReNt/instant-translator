@@ -6,7 +6,7 @@ from collections import namedtuple
 
 import pytest
 
-import asr_engine
+from livesubs import asr_engine
 
 Seg = namedtuple("Seg", "text start end words")
 Word = namedtuple("Word", "word start end")
@@ -150,7 +150,7 @@ def test_a_failing_chunk_is_logged_and_the_next_one_still_handled(caplog):
     engine._stop = threading.Event()
     engine._stop.set()  # drain what is queued, then return
 
-    with caplog.at_level(logging.ERROR, logger="asr_engine"):
+    with caplog.at_level(logging.ERROR, logger="livesubs.asr_engine"):
         engine._translate_loop()
 
     assert [c["src"] for c in captions(engine)] == ["Still works."]

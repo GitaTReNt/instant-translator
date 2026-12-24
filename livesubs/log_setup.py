@@ -10,7 +10,7 @@ import os
 import sys
 import threading
 
-from settings import app_support_dir
+from livesubs.settings import app_support_dir
 
 LOG_FILENAME = "livesubs.log"
 _FORMAT = "%(asctime)s %(levelname)-7s %(name)s [%(threadName)s] %(message)s"

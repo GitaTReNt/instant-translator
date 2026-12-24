@@ -1,7 +1,7 @@
 """TXT and SRT output files."""
 import pytest
 
-from srt_writer import SrtWriter, TxtWriter, fmt_ts
+from livesubs.srt_writer import SrtWriter, TxtWriter, fmt_ts
 
 
 @pytest.mark.parametrize("seconds, expected", [

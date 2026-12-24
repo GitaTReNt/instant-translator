@@ -5,14 +5,14 @@ import sys
 
 from PyQt6.QtWidgets import QApplication
 
-from log_setup import setup_logging
-from ui import MainWindow
+from livesubs.log_setup import setup_logging
+from livesubs.ui import MainWindow
 
 log = logging.getLogger(__name__)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="GuiLiveSubs")
+    parser = argparse.ArgumentParser(prog="livesubs", description="GuiLiveSubs")
     parser.add_argument(
         "--mode",
         choices=["default", "local", "cloud"],

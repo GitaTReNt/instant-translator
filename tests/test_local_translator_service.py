@@ -5,8 +5,8 @@ import sys
 import pytest
 import requests
 
-import local_translator_service
-from local_translator_service import LocalTranslatorService
+from livesubs import local_translator_service
+from livesubs.local_translator_service import LocalTranslatorService
 
 
 def python_cmd(code):

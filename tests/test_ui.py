@@ -5,9 +5,8 @@ pytest.importorskip("PyQt6.QtWidgets", reason="PyQt6 is not installed", exc_type
 
 from PyQt6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
-import settings  # noqa: E402
-import ui  # noqa: E402
-from srt_writer import SrtWriter, TxtWriter  # noqa: E402
+from livesubs import settings, ui  # noqa: E402
+from livesubs.srt_writer import SrtWriter, TxtWriter  # noqa: E402
 
 
 @pytest.fixture(scope="session")
@@ -171,7 +170,7 @@ def test_an_engine_that_fails_to_start_is_reported_and_logged(make_window, monke
     monkeypatch.setattr(QMessageBox, "critical", lambda *args: shown.append(args[1]))
     window = make_window(translator_provider="mymemory")
 
-    with caplog.at_level("ERROR", logger="ui"):
+    with caplog.at_level("ERROR", logger="livesubs.ui"):
         window.start()
 
     assert shown == ["Engine Error"]

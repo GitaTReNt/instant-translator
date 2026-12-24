@@ -4,7 +4,7 @@ import logging
 
 import pytest
 
-import settings
+from livesubs import settings
 
 
 @pytest.fixture
@@ -15,7 +15,7 @@ def settings_file(tmp_path, monkeypatch):
 
 
 def test_first_run_gives_the_defaults(settings_file, caplog):
-    with caplog.at_level(logging.WARNING, logger="settings"):
+    with caplog.at_level(logging.WARNING, logger="livesubs.settings"):
         loaded = settings.load_settings()
 
     assert loaded == settings.DEFAULTS
@@ -37,7 +37,7 @@ def test_saved_values_override_defaults_and_new_defaults_fill_gaps(settings_file
 def test_an_unreadable_file_falls_back_to_defaults_with_a_warning(settings_file, caplog, content):
     settings_file.write_text(content, encoding="utf-8")
 
-    with caplog.at_level(logging.WARNING, logger="settings"):
+    with caplog.at_level(logging.WARNING, logger="livesubs.settings"):
         loaded = settings.load_settings()
 
     assert loaded == settings.DEFAULTS

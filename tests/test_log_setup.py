@@ -5,7 +5,7 @@ import threading
 
 import pytest
 
-import log_setup
+from livesubs import log_setup
 
 
 @pytest.fixture

@@ -19,7 +19,7 @@ pip install -r requirements.txt
 
 ## 2) run
 ```bash
-python app/main.py
+python -m livesubs
 ```
  GuiLiveSubs → Preferences… Select translator, set source/target language, then configure key/endpoint and save path;
  Start → Begin; 
@@ -28,16 +28,16 @@ python app/main.py
 Startup mode:
 ```bash
 # use saved settings
-python app/main.py --mode default
+python -m livesubs --mode default
 
 # local app mode (switch to LibreTranslate + auto-start local service)
-python app/main.py --mode local
+python -m livesubs --mode local
 
 # cloud mode (switch to DeepL)
-python app/main.py --mode cloud
+python -m livesubs --mode cloud
 
 # write debug-level detail to the log
-python app/main.py --debug
+python -m livesubs --debug
 ```
 
 ## 3) options

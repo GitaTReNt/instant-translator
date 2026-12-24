@@ -14,10 +14,10 @@ import logging
 import queue
 import time
 
-from settings import load_settings, save_settings
-from asr_engine import AsrEngine
-from local_translator_service import LocalTranslatorService
-from srt_writer import TxtWriter, SrtWriter
+from livesubs.settings import load_settings, save_settings
+from livesubs.asr_engine import AsrEngine
+from livesubs.local_translator_service import LocalTranslatorService
+from livesubs.srt_writer import TxtWriter, SrtWriter
 
 log = logging.getLogger(__name__)
 

@@ -6,7 +6,7 @@ test here depends on that behaviour.
 """
 import numpy as np
 
-from asr_engine import EnergyVadChunker
+from livesubs.asr_engine import EnergyVadChunker
 
 FRAME_MS = 20
 FRAME_SAMPLES = 16000 * FRAME_MS // 1000

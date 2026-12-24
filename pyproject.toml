@@ -1,11 +1,10 @@
-# Tool configuration only. The app is still run from source as
-# `python app/main.py`; installable package metadata and an entry point come
-# with the move of app/ into a proper package.
+# Tool configuration only. The app is run from source as `python -m livesubs`;
+# installable package metadata and an entry point are not declared yet.
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# The modules in app/ import each other by bare name (`from settings import ...`).
-pythonpath = ["app"]
+# Lets `pytest` run from a clone that has the dependencies but not the package installed.
+pythonpath = ["."]
 addopts = "-ra"
 
 [tool.ruff]
@@ -19,4 +18,4 @@ select = ["E4", "E7", "E9", "F", "B"]
 
 [tool.ruff.lint.per-file-ignores]
 # ui.py packs several statements per line throughout (`a = X(); a.setRange(...)`).
-"app/ui.py" = ["E701", "E702"]
+"livesubs/ui.py" = ["E701", "E702"]
