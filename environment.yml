@@ -3,11 +3,8 @@ channels:
   - conda-forge
 dependencies:
   - python=3.11
-  - numpy>=1.24
-  - python-sounddevice>=0.4.6
   - portaudio
+  - python-sounddevice
   - pip
   - pip:
-      - PyQt6>=6.6
-      - faster-whisper>=1.0.0
-      - requests>=2.31
+      - -e .

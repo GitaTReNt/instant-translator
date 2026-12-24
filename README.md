@@ -14,13 +14,17 @@ python -m venv .venv
 source .venv/bin/activate
 # Windows PowerShell
 # .venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+pip install -e .
 ```
 
 ## 2) run
 ```bash
-python -m livesubs
+livesubs
 ```
+or `python -m livesubs`, which does the same and also works from a clone that only has the dependencies installed.
+
+Upgrading from an older checkout: run `pip install -e .` once; `python app/main.py` no longer exists.
+
  GuiLiveSubs → Preferences… Select translator, set source/target language, then configure key/endpoint and save path;
  Start → Begin; 
  Toggle Overlay → Show/Hide floating subtitles.
@@ -28,16 +32,16 @@ python -m livesubs
 Startup mode:
 ```bash
 # use saved settings
-python -m livesubs --mode default
+livesubs --mode default
 
 # local app mode (switch to LibreTranslate + auto-start local service)
-python -m livesubs --mode local
+livesubs --mode local
 
 # cloud mode (switch to DeepL)
-python -m livesubs --mode cloud
+livesubs --mode cloud
 
 # write debug-level detail to the log
-python -m livesubs --debug
+livesubs --debug
 ```
 
 ## 3) options
@@ -69,7 +73,7 @@ Translation failures are logged by error type and HTTP status only (for example 
 
 ## 5) development
 ```bash
-pip install -r requirements-dev.txt
+pip install -e ".[dev]"
 pytest
 ruff check .
 ```

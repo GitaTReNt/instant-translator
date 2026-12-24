@@ -1,5 +1,31 @@
-# Tool configuration only. The app is run from source as `python -m livesubs`;
-# installable package metadata and an entry point are not declared yet.
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "livesubs"
+version = "0.1.0"
+description = "Live captions and translation in a floating overlay: microphone -> speech recognition -> translation."
+readme = "README.md"
+requires-python = ">=3.10"
+license-files = ["LICENSE"]
+dependencies = [
+    "PyQt6>=6.6",
+    "numpy>=1.24",
+    "sounddevice>=0.4.6",
+    "requests>=2.31",
+    "faster-whisper>=1.0.0",
+]
+
+[project.optional-dependencies]
+# Everything needed to run the tests and the linter.
+dev = ["pytest>=8.2", "ruff>=0.6"]
+
+[project.scripts]
+livesubs = "livesubs.main:main"
+
+[tool.setuptools.packages.find]
+include = ["livesubs*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
