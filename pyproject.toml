@@ -23,6 +23,7 @@ dev = ["pytest>=8.2", "ruff>=0.6"]
 
 [project.scripts]
 livesubs = "livesubs.main:main"
+livesubs-bench = "livesubs.bench:main"
 
 [tool.setuptools.packages.find]
 include = ["livesubs*"]

@@ -77,4 +77,18 @@ pip install -e ".[dev]"
 pytest
 ruff check .
 ```
-The tests need no microphone, display, Whisper model or network access. On Linux, `sounddevice` needs the PortAudio library (`sudo apt-get install libportaudio2`) to run the app; the tests run without it.
+The tests need no microphone, display, Whisper model or network access. On Linux, `sounddevice` needs the PortAudio library (`sudo apt-get install libportaudio2`) to capture audio; without it the app still starts and reports the problem when Start is pressed, and the tests run without it.
+
+## 6) measuring latency
+`livesubs-bench` replays a recording through the pipeline the app runs, with the file in place of the microphone, and reports how far behind the speech each caption would have appeared:
+```bash
+livesubs-bench lecture.wav --json before.json
+```
+For each caption, `spoken` is when its words were said, `heard` when the last audio it needed had arrived, `first` and `final` when text for it first appeared and when that text was final, `lag` the average age of its speech when text covering it appeared, and `+transl` the extra wait for the translation, all in seconds from the start of the recording. The summary under the rows gives the same lags over the whole recording (`speech -> text covering it` is the one to compare) and splits the wait after the last word into waiting for more audio, recognition and translation.
+
+- Recording: a 16 kHz 16-bit WAV is read directly, anything else (m4a or mp3 from a phone) through faster-whisper's decoder. Start the recording with a second of room noise: the voice detector calibrates on the first second, as it does when the app starts. Speech the detector lost shows in the footer (`speech captioned up to 2.5 s of 4.7 s`).
+- Settings: the defaults of a fresh install, not your saved ones, so two runs measure the same configuration. `--set model_name=base.en --set low_power_mode=false` changes a setting; `--saved-settings` starts from yours.
+- Translation: none by default, so a run spends no API quota. `--translate-cost 0.4` shows what a translation call of 0.4 s per caption costs, without a key or the network; `--translate` uses the configured translator.
+- Clock: simulated by default. It runs at real speed while the pipeline computes and jumps over the waiting for speech, so a run takes as long as the computing does. `--realtime` plays the file at real speed through the threaded pipeline, as the app runs it, as a cross-check.
+- Numbers compare between runs on one machine, not between machines.
+- The table and the JSON report contain the caption text; `--no-text` leaves it out. `livesubs-bench --help` lists the other options.

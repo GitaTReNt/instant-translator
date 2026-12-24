@@ -48,9 +48,10 @@ jobs:
       - name: Check the installed package and its entry points
         working-directory: ${{ runner.temp }}
         run: |
-          python -c "import livesubs.ui"
+          python -c "import livesubs.ui, livesubs.bench"
           livesubs --help
           python -m livesubs --help
+          livesubs-bench --help
 
       - name: Lint
         run: ruff check .

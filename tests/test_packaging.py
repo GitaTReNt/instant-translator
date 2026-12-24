@@ -31,8 +31,9 @@ def loaded_after_importing(module, *unwanted):
     return result.stdout.strip()
 
 
-def test_the_engine_imports_without_audio_model_or_gui_libraries():
+def test_the_engine_and_the_bench_import_without_audio_model_or_gui_libraries():
     assert loaded_after_importing("livesubs.engine", "sounddevice", "faster_whisper", "PyQt6") == "[]"
+    assert loaded_after_importing("livesubs.bench", "sounddevice", "faster_whisper", "PyQt6") == "[]"
 
 
 def test_the_window_imports_without_opening_audio_or_loading_the_model_library():
@@ -49,3 +50,12 @@ def test_python_m_livesubs_help_prints_the_usage_and_exits_cleanly():
     assert result.returncode == 0, result.stderr
     assert result.stdout.startswith("usage: livesubs")
     assert "--mode" in result.stdout and "--debug" in result.stdout
+
+
+def test_python_m_livesubs_bench_help_prints_the_usage_and_exits_cleanly():
+    # No importorskip: the bench must run on a machine without PyQt6.
+    result = run_python("-m", "livesubs.bench", "--help")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith("usage: livesubs-bench")
+    assert "--script" in result.stdout and "--realtime" in result.stdout
