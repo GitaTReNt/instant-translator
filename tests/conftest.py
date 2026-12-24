@@ -47,6 +47,14 @@ _stub_if_unusable("sounddevice", InputStream=_Unavailable)
 _stub_if_unusable("faster_whisper", WhisperModel=_Unavailable)
 
 
+@pytest.fixture(autouse=True)
+def _no_real_audio_or_model(monkeypatch):
+    """Importing sounddevice or faster_whisper fails in every test, on every machine, unless the test
+    installs a fake: a test that reaches the real ones would pass on a laptop and fail on the CI runner."""
+    monkeypatch.setitem(sys.modules, "sounddevice", None)
+    monkeypatch.setitem(sys.modules, "faster_whisper", None)
+
+
 class FakeResponse:
     def __init__(self, payload=None, status=200, text=""):
         self._payload = payload
