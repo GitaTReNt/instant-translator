@@ -29,14 +29,15 @@ class _Unavailable:
 def _stub_if_unusable(name, **attrs):
     """Let app modules import where an audio/ML dependency cannot load.
 
-    sounddevice raises OSError without the PortAudio system library, and
-    faster-whisper may not be installed on a machine that only runs the tests.
-    Neither is exercised here: the tests drive the code around them. CI
-    installs both for real and checks that they import.
+    Importing sounddevice starts PortAudio, so it fails with OSError when the
+    PortAudio library is missing and with its own PortAudioError when there is
+    no audio server to talk to, as on a CI runner. faster-whisper may not be
+    installed on a machine that only runs the tests. Neither is exercised
+    here: the tests drive the code around them.
     """
     try:
         importlib.import_module(name)
-    except (ImportError, OSError):
+    except Exception:
         module = types.ModuleType(name)
         module.__dict__.update(attrs)
         sys.modules[name] = module
