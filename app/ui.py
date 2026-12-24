@@ -10,12 +10,16 @@ from PyQt6.QtWidgets import (
     QDialogButtonBox, QCheckBox, QFileDialog, QMessageBox, QTextBrowser,
     QPushButton, QHBoxLayout, QFrame, QToolButton, QGraphicsDropShadowEffect
 )
-import queue, time
+import logging
+import queue
+import time
 
 from settings import load_settings, save_settings
 from asr_engine import AsrEngine
 from local_translator_service import LocalTranslatorService
 from srt_writer import TxtWriter, SrtWriter
+
+log = logging.getLogger(__name__)
 
 # ----------- 语言列表 -----------
 LANGS = [
@@ -633,6 +637,7 @@ class MainWindow(QMainWindow):
             else:
                 self.srt_writer = None
         except Exception as e:
+            log.exception("Could not open the TXT/SRT output file")
             self._close_writers()
             QMessageBox.critical(self, "Save Error", f"无法打开保存文件：\n{e}")
             return
@@ -676,6 +681,7 @@ class MainWindow(QMainWindow):
             )
             self.engine.start()
         except Exception as e:
+            log.exception("The recognition engine failed to start")
             self.engine = None
             self._close_writers()
             self._stop_local_translator()
@@ -685,11 +691,13 @@ class MainWindow(QMainWindow):
         self.overlay.show()
         self._update_controls(running=True)
         self.statusBar().showMessage("Running…", 3000)
+        log.info("Capture started")
 
     def stop(self):
         if self.engine:
             self.engine.stop()
             self.engine = None
+            log.info("Capture stopped")
         self._close_writers()
         self._update_controls(running=False)
         self.statusBar().showMessage("Stopped.", 2000)
@@ -731,6 +739,7 @@ class MainWindow(QMainWindow):
                 if self.srt_writer:
                     self.srt_writer.write_caption(st, et, raw_src, tgt_for_save)
             except Exception as e:
+                log.exception("Could not display or save a caption")
                 self.statusBar().showMessage(f"Output error: {e}", 3000)
 
     def closeEvent(self, e):

@@ -1,4 +1,9 @@
-import json, os, platform
+import json
+import logging
+import os
+import platform
+
+log = logging.getLogger(__name__)
 
 APP_NAME = "GuiLiveSubs"
 
@@ -49,7 +54,13 @@ def load_settings():
     try:
         with open(SETTINGS_PATH, "r", encoding="utf-8") as f:
             data = json.load(f)
-    except Exception:
+    except FileNotFoundError:
+        data = {}  # first run
+    except Exception as e:
+        log.warning("Could not read %s (%s); using default settings", SETTINGS_PATH, type(e).__name__)
+        data = {}
+    if not isinstance(data, dict):
+        log.warning("%s does not hold a settings object; using default settings", SETTINGS_PATH)
         data = {}
     out = DEFAULTS.copy()
     out.update(data)

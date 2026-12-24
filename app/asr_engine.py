@@ -1,3 +1,4 @@
+import logging
 import os
 import queue
 import threading
@@ -8,6 +9,22 @@ import numpy as np
 import requests
 import sounddevice as sd
 from faster_whisper import WhisperModel
+
+log = logging.getLogger(__name__)
+
+
+def _describe_error(exc: Exception) -> str:
+    """Short reason for a failed HTTP call, safe to write to the log.
+
+    The exception's own message is deliberately not used: requests puts the
+    full URL in it, and for GET-based services that URL contains the caption
+    text being translated.
+    """
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", None)
+    if status is not None:
+        return f"HTTP {status}"
+    return type(exc).__name__
 
 
 class EnergyVadChunker:
@@ -156,11 +173,20 @@ class MyMemoryClient(BaseTranslator):
             if isinstance(out, str) and out.strip() and not self._looks_untranslated(txt, out):
                 self._cache_put(txt, out)
                 return out
-        except Exception:
-            pass
+            log.debug("MyMemory returned no usable translation")
+        except Exception as e:
+            log.warning("MyMemory request failed: %s", _describe_error(e))
         out = f"[no-translation] {txt}"
         self._cache_put(txt, out)
         return out
+
+
+# What the DeepL status codes that users actually hit mean.
+_DEEPL_STATUS_HINTS = {
+    "HTTP 403": "the API key was rejected; check the key in Preferences",
+    "HTTP 429": "too many requests; DeepL is rate limiting this key",
+    "HTTP 456": "the character quota for this key is used up",
+}
 
 
 class DeepLClient(BaseTranslator):
@@ -176,6 +202,8 @@ class DeepLClient(BaseTranslator):
         self.key = (auth_key or "").strip()
         self.base = api_base.rstrip("/")
         self.fallback = MyMemoryClient(target_lang=target_lang, source_lang=source_lang) if fallback_to_mymemory else None
+        if not self.key:
+            log.warning("DeepL is selected but no API key is set")
 
     def translate(self, text: str) -> str:
         txt = (text or "").strip()
@@ -205,8 +233,11 @@ class DeepLClient(BaseTranslator):
                 if isinstance(out, str) and out.strip() and not self._looks_untranslated(txt, out):
                     self._cache_put(txt, out)
                     return out
-            except Exception:
-                pass
+                log.debug("DeepL returned no usable translation")
+            except Exception as e:
+                reason = _describe_error(e)
+                hint = _DEEPL_STATUS_HINTS.get(reason)
+                log.warning("DeepL request failed: %s%s", reason, f" ({hint})" if hint else "")
 
         if self.fallback:
             out = self.fallback.translate(txt)
@@ -254,8 +285,9 @@ class LibreTranslateClient(BaseTranslator):
             if isinstance(out, str) and out.strip() and not self._looks_untranslated(txt, out):
                 self._cache_put(txt, out)
                 return out
-        except Exception:
-            pass
+            log.debug("LibreTranslate returned no usable translation")
+        except Exception as e:
+            log.warning("LibreTranslate request failed: %s", _describe_error(e))
 
         if self.fallback:
             out = self.fallback.translate(txt)
@@ -321,7 +353,7 @@ class AsrEngine(threading.Thread):
         libre_api_base="http://127.0.0.1:5000",
         libre_key="",
     ):
-        super().__init__(daemon=True)
+        super().__init__(daemon=True, name="asr-engine")
         self.output_q = output_q
         self.sr = 16000
         self.frame_ms = 20
@@ -343,6 +375,13 @@ class AsrEngine(threading.Thread):
             if threads <= 0:
                 threads = max(1, min(4, (os.cpu_count() or 4) // 2))
             model_kwargs["cpu_threads"] = threads
+        log.info(
+            "Loading Whisper model %s (%s) for language %s, word timestamps %s",
+            model_name,
+            ", ".join(f"{k}={v}" for k, v in model_kwargs.items()),
+            self.whisper_lang or "auto",
+            "on" if word_timestamps else "off",
+        )
         self.model = WhisperModel(model_name, **model_kwargs)
         self.word_timestamps = bool(word_timestamps)
         # Warm up Whisper to avoid first chunk latency.
@@ -358,6 +397,12 @@ class AsrEngine(threading.Thread):
             deepl_api_base=api_base,
             libre_api_base=libre_api_base,
             libre_key=libre_key,
+        )
+        log.info(
+            "Engine ready: translator %s, %s -> %s",
+            type(self.translator).__name__,
+            self.translator.src or "auto",
+            self.translator.lang,
         )
 
     def stop(self):
@@ -419,6 +464,7 @@ class AsrEngine(threading.Thread):
             try:
                 self._handle_chunk(pcm16, start_mono, end_mono)
             except Exception:
+                log.exception("Could not transcribe an audio chunk of %.1f s", end_mono - start_mono)
                 continue
 
     def _handle_chunk(self, pcm16: bytes, start_mono: float, end_mono: float):
@@ -487,8 +533,8 @@ class AsrEngine(threading.Thread):
                 self.output_q.put({"src": txt, "tgt": tgt, "start": abs_start, "end": abs_end})
 
     def run(self):
-        t_audio = threading.Thread(target=self._audio_loop, daemon=True)
-        t_translate = threading.Thread(target=self._translate_loop, daemon=True)
+        t_audio = threading.Thread(target=self._audio_loop, daemon=True, name="audio-capture")
+        t_translate = threading.Thread(target=self._translate_loop, daemon=True, name="transcribe")
         t_audio.start()
         t_translate.start()
         while not self._stop.is_set():

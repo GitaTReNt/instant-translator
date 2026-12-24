@@ -1,3 +1,4 @@
+import logging
 import os
 import shlex
 import subprocess
@@ -6,6 +7,8 @@ import time
 from urllib.parse import urlparse
 
 import requests
+
+log = logging.getLogger(__name__)
 
 
 class LocalTranslatorService:
@@ -49,14 +52,15 @@ class LocalTranslatorService:
                 js = r.json()
                 if isinstance(js, list):
                     return True
-        except Exception:
-            pass
+        except Exception as e:
+            # Expected while the service is down or still starting.
+            log.debug("LibreTranslate /languages probe failed: %s", type(e).__name__)
         try:
             r = requests.get(f"{base}/", timeout=timeout_sec)
             if r.status_code == 200 and "libretranslate" in (r.text or "").lower():
                 return True
-        except Exception:
-            pass
+        except Exception as e:
+            log.debug("LibreTranslate home page probe failed: %s", type(e).__name__)
         return False
 
     def start(self):
@@ -75,12 +79,16 @@ class LocalTranslatorService:
                     **kwargs,
                 )
                 self.started_by_app = True
+                # Only the program name is logged: a custom launch command may carry an API key.
+                log.info("Started local LibreTranslate with %s (pid %s)", cmd[0], self.proc.pid)
                 return True, "started"
             except FileNotFoundError:
                 last_error = f"启动命令不存在：{cmd[0]}"
+                log.info("LibreTranslate launch command not found: %s", cmd[0])
                 continue
             except Exception as e:
                 last_error = f"无法启动本地翻译服务：{e}"
+                log.warning("Could not launch LibreTranslate with %s: %s", cmd[0], type(e).__name__)
                 continue
         return False, last_error
 
@@ -90,8 +98,10 @@ class LocalTranslatorService:
             if self.healthcheck(timeout_sec=1.0):
                 return True
             if self.proc and self.proc.poll() is not None:
+                log.warning("Local LibreTranslate exited during startup with code %s", self.proc.returncode)
                 return False
             time.sleep(0.4)
+        log.warning("Local LibreTranslate did not answer within %s s", self.startup_timeout_sec)
         return False
 
     def ensure_running(self):
@@ -116,8 +126,10 @@ class LocalTranslatorService:
         try:
             p.terminate()
             p.wait(timeout=3)
+            log.info("Stopped local LibreTranslate")
         except Exception:
+            log.warning("Local LibreTranslate did not stop when asked; killing it")
             try:
                 p.kill()
             except Exception:
-                pass
+                log.exception("Could not kill local LibreTranslate (pid %s)", p.pid)
