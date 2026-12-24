@@ -1,12 +1,13 @@
-import os, time
+import os
+import time
 
 def fmt_ts(seconds: float) -> str:
     if seconds < 0:
         seconds = 0.0
     ms = int(round(seconds * 1000.0))
-    h = ms // (3600*1000); ms %= (3600*1000)
-    m = ms // (60*1000);   ms %= (60*1000)
-    s = ms // 1000;        ms %= 1000
+    h, ms = divmod(ms, 3600 * 1000)
+    m, ms = divmod(ms, 60 * 1000)
+    s, ms = divmod(ms, 1000)
     return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
 
 class TxtWriter:

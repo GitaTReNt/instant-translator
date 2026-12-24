@@ -1,0 +1,22 @@
+# Tool configuration only. The app is still run from source as
+# `python app/main.py`; installable package metadata and an entry point come
+# with the move of app/ into a proper package.
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# The modules in app/ import each other by bare name (`from settings import ...`).
+pythonpath = ["app"]
+addopts = "-ra"
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+
+[tool.ruff.lint]
+# pyflakes, the pycodestyle checks that catch real mistakes, and bugbear.
+# No line-length or formatting rules yet: applying them would rewrite ui.py wholesale.
+select = ["E4", "E7", "E9", "F", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+# ui.py packs several statements per line throughout (`a = X(); a.setRange(...)`).
+"app/ui.py" = ["E701", "E702"]

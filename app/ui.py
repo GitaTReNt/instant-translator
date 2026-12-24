@@ -1,7 +1,7 @@
 # app/ui.py
-from PyQt6.QtCore import Qt, QTimer, QRect, QPoint
+from PyQt6.QtCore import Qt, QTimer, QRect
 from PyQt6.QtGui import (
-    QAction, QFont, QKeySequence, QShortcut, QIcon, QColor,
+    QAction, QFont, QKeySequence, QShortcut, QColor,
     QCursor, QGuiApplication, QTextCursor
 )
 from PyQt6.QtWidgets import (
