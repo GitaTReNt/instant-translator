@@ -4,8 +4,8 @@ import logging
 import pytest
 import requests
 
-from livesubs import asr_engine
-from livesubs.asr_engine import DeepLClient, LibreTranslateClient, MyMemoryClient, build_translator
+from livesubs import translators
+from livesubs.translators import DeepLClient, LibreTranslateClient, MyMemoryClient, build_translator
 
 KEY = "0123abcd-secret-key:fx"
 SPOKEN = "The mitochondria is the powerhouse of the cell"
@@ -59,7 +59,7 @@ def test_deepl_asks_for_american_english_when_the_target_is_plain_en(fake_sessio
 def test_deepl_rejected_key_is_reported_without_leaking_key_or_speech(fake_session, fake_response, caplog):
     session = fake_session(fake_response(status=403))
 
-    with caplog.at_level(logging.DEBUG, logger="livesubs.asr_engine"):
+    with caplog.at_level(logging.DEBUG, logger="livesubs.translators"):
         out = deepl(session).translate(SPOKEN)
 
     assert out == f"[no-translation] {SPOKEN}"
@@ -72,7 +72,7 @@ def test_deepl_rejected_key_is_reported_without_leaking_key_or_speech(fake_sessi
 def test_deepl_network_failure_is_reported_by_error_type(fake_session, caplog):
     session = fake_session(requests.ConnectionError(f"Max retries exceeded with url: /v2/translate?q={SPOKEN}"))
 
-    with caplog.at_level(logging.DEBUG, logger="livesubs.asr_engine"):
+    with caplog.at_level(logging.DEBUG, logger="livesubs.translators"):
         out = deepl(session).translate(SPOKEN)
 
     assert out == f"[no-translation] {SPOKEN}"
@@ -97,7 +97,7 @@ def test_deepl_output_that_merely_echoes_the_input_counts_as_untranslated(fake_s
 
 def test_deepl_without_a_key_makes_no_request(fake_session, caplog):
     session = fake_session()
-    with caplog.at_level(logging.WARNING, logger="livesubs.asr_engine"):
+    with caplog.at_level(logging.WARNING, logger="livesubs.translators"):
         client = DeepLClient(auth_key="  ")
     client._session = session
 
@@ -153,7 +153,7 @@ def test_libretranslate_falls_back_to_mymemory_when_the_server_is_down(fake_sess
     session = fake_session(requests.ConnectionError("connection refused"))
     fallback = fake_session(fake_response({"responseData": {"translatedText": "你好"}}))
 
-    with caplog.at_level(logging.WARNING, logger="livesubs.asr_engine"):
+    with caplog.at_level(logging.WARNING, logger="livesubs.translators"):
         out = libre(session, fallback).translate("Hello")
 
     assert out == "你好"
@@ -189,7 +189,7 @@ def test_mymemory_failure_does_not_put_the_spoken_text_in_the_log(fake_session, 
     # requests puts the full URL, query string included, in its error message.
     session = fake_session(requests.ConnectionError(f"Max retries exceeded with url: /get?q={SPOKEN}"))
 
-    with caplog.at_level(logging.DEBUG, logger="livesubs.asr_engine"):
+    with caplog.at_level(logging.DEBUG, logger="livesubs.translators"):
         out = mymemory(session).translate(SPOKEN)
 
     assert out == f"[no-translation] {SPOKEN}"
@@ -200,7 +200,7 @@ def test_mymemory_failure_does_not_put_the_spoken_text_in_the_log(fake_session, 
 def test_mymemory_rate_limit_is_reported_by_status(fake_session, fake_response, caplog):
     session = fake_session(fake_response(status=429))
 
-    with caplog.at_level(logging.WARNING, logger="livesubs.asr_engine"):
+    with caplog.at_level(logging.WARNING, logger="livesubs.translators"):
         mymemory(session).translate("Hello")
 
     assert "MyMemory request failed: HTTP 429" in caplog.text
@@ -239,7 +239,7 @@ def test_only_libretranslate_gets_the_mymemory_fallback():
     ("", "ZH"), (None, "ZH"), ("AUTO", "ZH"),
 ])
 def test_target_language_codes(code, expected):
-    assert asr_engine._norm_lang(code, for_target=True) == expected
+    assert translators._norm_lang(code, for_target=True) == expected
 
 
 @pytest.mark.parametrize("code, expected", [
@@ -247,9 +247,9 @@ def test_target_language_codes(code, expected):
     ("AUTO", ""), ("auto-detect", ""), ("", "EN"), (None, "EN"),
 ])
 def test_source_language_codes(code, expected):
-    assert asr_engine._norm_lang(code, for_target=False) == expected
+    assert translators._norm_lang(code, for_target=False) == expected
 
 
 @pytest.mark.parametrize("code, expected", [("EN-US", "en"), ("ZH", "zh"), ("", ""), (None, "")])
 def test_two_letter_code(code, expected):
-    assert asr_engine._to_iso2(code) == expected
+    assert translators._to_iso2(code) == expected
