@@ -777,6 +777,18 @@ def bad_script(tmp_path):
     return str(path)
 
 
+def not_a_recording(tmp_path):
+    path = tmp_path / "notes.wav"
+    path.write_bytes(b"not RIFF data at all")
+    return str(path)
+
+
+def picture(tmp_path):
+    path = tmp_path / "photo.ppm"
+    path.write_bytes(b"P6\n1 1\n255\n\x00\x00\x00")  # one black pixel
+    return str(path)
+
+
 @pytest.mark.parametrize(
     ("argv", "message"),
     [
@@ -793,8 +805,14 @@ def bad_script(tmp_path):
          "livesubs-bench: ValueError: unknown key in the script: streaming"),
         (lambda wav, script, tmp: [wav, "--script", str(tmp / "missing.json")],
          "livesubs-bench: FileNotFoundError: "),
+        # Files the real decoder (PyAV) turns down: one that is not a recording, and a picture.
+        (lambda wav, script, tmp: [not_a_recording(tmp), "--script", script],
+         "livesubs-bench: InvalidDataError: "),
+        (lambda wav, script, tmp: [picture(tmp), "--script", script],
+         "livesubs-bench: ValueError: no audio stream in "),
     ],
-    ids=["missing audio", "bad value", "unknown setting", "translate without a key", "bad script", "missing script"],
+    ids=["missing audio", "bad value", "unknown setting", "translate without a key", "bad script", "missing script",
+         "not a recording", "no audio in the file"],
 )
 def test_a_run_that_cannot_start_gives_exit_status_2_and_one_line_on_stderr(
     wav, script_file, tmp_path, capsys, argv, message

@@ -456,7 +456,7 @@ def parse_set(pairs: Sequence[str]) -> dict:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="livesubs-bench", description=__doc__.split("\n\n")[0])
-    parser.add_argument("audio", help="recording to replay: a 16 kHz 16-bit WAV, or anything faster-whisper can decode")
+    parser.add_argument("audio", help="recording to replay: a 16 kHz 16-bit WAV, or anything FFmpeg can decode (m4a, mp3)")
     parser.add_argument("--json", metavar="PATH", help="also write the full report as JSON ('-': JSON on stdout, table on stderr)")
     parser.add_argument("--set", metavar="KEY=VALUE", action="append", default=[],
                         help="override a setting, e.g. --set model_name=base.en --set low_power_mode=false")

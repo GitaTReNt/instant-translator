@@ -74,10 +74,28 @@ def read_pcm16(path: str) -> bytes:
                 return data.tobytes()
     except (wave.Error, EOFError):
         pass
-    # Anything else (other rates, mp3, m4a from a phone): the decoder and resampler faster-whisper uses for files.
-    from faster_whisper.audio import decode_audio
+    return _decode_pcm16(path)
 
-    return _float_to_pcm16(decode_audio(path, sampling_rate=SAMPLE_RATE))
+
+def _decode_pcm16(path: str) -> bytes:
+    """Anything else (other rates, mp3, m4a from a phone), decoded and resampled by FFmpeg through PyAV."""
+    # Imported here, not at import time: PyAV brings the FFmpeg libraries with it, and only this branch needs them.
+    import av
+
+    try:
+        # A title or artist tag that is not UTF-8 must not make a recording unreadable.
+        container = av.open(path, metadata_errors="ignore")
+    except TypeError:
+        container = av.open(path)  # PyAV 19 dropped the argument and always tolerates such tags
+    with container:
+        if not container.streams.audio:
+            raise ValueError(f"no audio stream in {path!r}")
+        resampler = av.AudioResampler(format="s16", layout="mono", rate=SAMPLE_RATE)
+        frames = []
+        for frame in container.decode(audio=0):
+            frames.extend(resampler.resample(frame))
+        frames.extend(resampler.resample(None))  # the samples the resampler was still holding back
+    return b"".join(frame.to_ndarray().tobytes() for frame in frames)
 
 
 class WavFileSource:

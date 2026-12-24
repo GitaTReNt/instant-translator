@@ -32,14 +32,14 @@ def loaded_after_importing(module, *unwanted):
 
 
 def test_the_engine_and_the_bench_import_without_audio_model_or_gui_libraries():
-    assert loaded_after_importing("livesubs.engine", "sounddevice", "faster_whisper", "PyQt6") == "[]"
-    assert loaded_after_importing("livesubs.bench", "sounddevice", "faster_whisper", "PyQt6") == "[]"
+    assert loaded_after_importing("livesubs.engine", "sounddevice", "faster_whisper", "av", "PyQt6") == "[]"
+    assert loaded_after_importing("livesubs.bench", "sounddevice", "faster_whisper", "av", "PyQt6") == "[]"
 
 
 def test_the_window_imports_without_opening_audio_or_loading_the_model_library():
     pytest.importorskip("PyQt6.QtWidgets", reason="PyQt6 is not installed", exc_type=ImportError)
 
-    assert loaded_after_importing("livesubs.ui", "sounddevice", "faster_whisper") == "[]"
+    assert loaded_after_importing("livesubs.ui", "sounddevice", "faster_whisper", "av") == "[]"
 
 
 def test_python_m_livesubs_help_prints_the_usage_and_exits_cleanly():

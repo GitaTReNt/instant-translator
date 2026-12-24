@@ -1,4 +1,6 @@
 """MicrophoneSource against a stand-in for sounddevice, and WavFileSource on files written by the tests."""
+import importlib
+import struct
 import sys
 import threading
 import time
@@ -83,10 +85,12 @@ def test_the_stream_is_opened_with_the_same_arguments_as_before(streams):
 def test_the_callback_clips_and_converts_to_pcm16(streams):
     source = MicrophoneSource(frozen_clock())
 
-    deliver(source, [-2.0, -1.0, 0.0, 0.5])
+    deliver(source, [-2.0, -1.0, 0.0, 0.5, 1.0, 2.0])
 
     pcm16 = source._audio_q.get_nowait()
-    assert list(np.frombuffer(pcm16, dtype=np.int16)) == [-32768, -32768, 0, 16384]
+    # The last two are the int16 wrap: +1.0 times 32768 is one more than an int16 holds, and the cast
+    # turns it into the most negative value instead of 32767. That is what the app has always done.
+    assert list(np.frombuffer(pcm16, dtype=np.int16)) == [-32768, -32768, 0, 16384, -32768, -32768]
 
 
 def test_a_new_block_is_dropped_when_the_queue_is_full(streams):
@@ -168,6 +172,23 @@ def test_building_a_microphone_source_fails_where_sounddevice_cannot_be_imported
         MicrophoneSource(MonotonicClock())
 
 
+@pytest.fixture(scope="class")  # wider than the scope of the conftest fixture, so this one is set up first
+def loaded_before_the_test():
+    """Stand-ins that are in sys.modules before the test begins, as after an import at the top of a test module."""
+    names = ["sounddevice", "faster_whisper", "faster_whisper.audio", "faster_whisper.transcribe"]
+    with pytest.MonkeyPatch.context() as patch:
+        for name in names:
+            patch.setitem(sys.modules, name, types.ModuleType(name))
+        yield names
+
+
+def test_a_library_loaded_before_the_test_is_blocked_with_its_submodules(loaded_before_the_test):
+    # A submodule that is in sys.modules is found there without a look at its parent.
+    for name in [*loaded_before_the_test, "faster_whisper.vad"]:  # the last one was never loaded
+        with pytest.raises(ImportError):
+            importlib.import_module(name)
+
+
 # ------------------------------------------------------------------- wav files
 
 def write_wav(path, samples, rate=16000, channels=1, width=2):
@@ -238,30 +259,98 @@ def test_a_stereo_file_is_averaged_to_mono(tmp_path):
 def test_anything_but_16_khz_16_bit_wav_goes_to_the_decoder(tmp_path, monkeypatch):
     calls = []
 
-    def decode_audio(path, sampling_rate):
-        calls.append((path, sampling_rate))
-        return np.array([-2.0, -1.0, 0.0, 0.5], dtype=np.float32)
+    def decode(path):
+        calls.append(path)
+        return b"decoded"
 
-    fake_audio = types.ModuleType("faster_whisper.audio")
-    fake_audio.decode_audio = decode_audio
-    fake = types.ModuleType("faster_whisper")
-    fake.audio = fake_audio
-    monkeypatch.setitem(sys.modules, "faster_whisper", fake)
-    monkeypatch.setitem(sys.modules, "faster_whisper.audio", fake_audio)
+    monkeypatch.setattr("livesubs.audio._decode_pcm16", decode)
 
     other_rate = write_wav(tmp_path / "44k.wav", ramp(441), rate=44100)
     eight_bit = write_wav(tmp_path / "8bit.wav", np.zeros(160, dtype=np.uint8), width=1)
     not_a_wav = tmp_path / "phone.m4a"
     not_a_wav.write_bytes(b"not RIFF data at all")
+    # The wave module reports these two with EOFError, not wave.Error.
+    empty = tmp_path / "empty.wav"
+    empty.write_bytes(b"")
+    cut_short = tmp_path / "cut.wav"
+    cut_short.write_bytes(b"RIFF\x24\x00")  # ends inside the first header
 
-    for path in (other_rate, eight_bit, str(not_a_wav)):
-        # Converted like microphone audio, clipping included.
-        assert list(np.frombuffer(read_pcm16(path), dtype=np.int16)) == [-32768, -32768, 0, 16384]
-    assert calls == [(other_rate, 16000), (eight_bit, 16000), (str(not_a_wav), 16000)]
+    files = [other_rate, eight_bit, str(not_a_wav), str(empty), str(cut_short)]
+    for path in files:
+        assert read_pcm16(path) == b"decoded"
+    assert calls == files
 
     # A file in the pipeline's own format never reaches the decoder.
     read_pcm16(write_wav(tmp_path / "16k.wav", ramp(320)))
-    assert len(calls) == 3
+    assert len(calls) == 5
+
+
+# The tests from here to the end of this section run the real decoder (PyAV), as the bench does.
+
+def swell(rate, pitch, seconds=0.5):
+    """A tone that swells and dies away, sampled at `rate`: the same sound whatever the rate."""
+    t = np.arange(int(rate * seconds)) / rate
+    return (12000 * np.sin(np.pi * t / seconds) * np.sin(2 * np.pi * pitch * t)).astype(np.int16)
+
+
+def likeness(a, b):
+    """Correlation of two signals over the length they share: 1.0 for the same sound at any volume."""
+    n = min(len(a), len(b))
+    return np.corrcoef(a[:n].astype(float), b[:n].astype(float))[0, 1]
+
+
+def test_a_wav_at_another_rate_is_resampled_to_16_khz(tmp_path):
+    path = write_wav(tmp_path / "8k.wav", swell(8000, pitch=300), rate=8000)
+
+    mono = np.frombuffer(read_pcm16(path), dtype=np.int16)
+
+    expected = swell(16000, pitch=300)
+    assert abs(len(mono) - len(expected)) <= 4  # half a second is half a second
+    assert likeness(mono, expected) > 0.99
+    assert abs(int(np.abs(mono).max()) - 12000) < 600  # and as loud as it was
+
+
+def test_a_stereo_file_at_another_rate_is_resampled_and_mixed_to_mono(tmp_path):
+    left, right = swell(44100, pitch=300), swell(44100, pitch=1100)
+    path = write_wav(tmp_path / "44k-stereo.wav", np.column_stack([left, right]), rate=44100, channels=2)
+
+    mono = np.frombuffer(read_pcm16(path), dtype=np.int16)
+
+    expected = (swell(16000, pitch=300).astype(np.int32) + swell(16000, pitch=1100)) // 2
+    assert abs(len(mono) - len(expected)) <= 4
+    assert likeness(mono, expected) > 0.99  # either channel alone gives 0.71
+    assert abs(int(np.abs(mono).max()) - int(np.abs(expected).max())) < 600
+
+
+def test_a_tag_that_is_not_utf_8_does_not_make_a_recording_unreadable(tmp_path):
+    samples = swell(8000, pitch=300).astype("<i2").tobytes()
+    title = b"caf\xe9 \xff\xfe\x00"  # Latin-1 and worse, as old recorders write it
+    info = b"INFO" + b"INAM" + struct.pack("<I", len(title)) + title
+    body = (
+        b"WAVE"
+        + b"fmt " + struct.pack("<IHHIIHH", 16, 1, 1, 8000, 16000, 2, 16)
+        + b"LIST" + struct.pack("<I", len(info)) + info
+        + b"data" + struct.pack("<I", len(samples)) + samples
+    )
+    path = tmp_path / "tagged.wav"
+    path.write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
+
+    mono = np.frombuffer(read_pcm16(str(path)), dtype=np.int16)
+
+    assert likeness(mono, swell(16000, pitch=300)) > 0.99
+
+
+def test_a_file_without_sound_in_it_is_refused(tmp_path):
+    picture = tmp_path / "photo.ppm"
+    picture.write_bytes(b"P6\n1 1\n255\n\x00\x00\x00")  # one black pixel: a file FFmpeg opens, with no audio in it
+    with pytest.raises(ValueError, match="no audio stream in .*photo.ppm"):
+        read_pcm16(str(picture))
+
+    for name, content in (("notes.wav", b"not RIFF data at all"), ("empty.wav", b"")):
+        unreadable = tmp_path / name
+        unreadable.write_bytes(content)
+        with pytest.raises(ValueError, match="Invalid data"):  # PyAV's InvalidDataError is a ValueError
+            WavFileSource(str(unreadable), frozen_clock())
 
 
 def test_a_missing_file_fails_when_the_source_is_built(tmp_path):

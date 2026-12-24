@@ -22,9 +22,15 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 @pytest.fixture(autouse=True)
 def _no_real_audio_or_model(monkeypatch):
     """Importing sounddevice or faster_whisper fails in every test, on every machine, unless the test
-    installs a fake: a test that reaches the real ones would pass on a laptop and fail on the CI runner."""
-    monkeypatch.setitem(sys.modules, "sounddevice", None)
-    monkeypatch.setitem(sys.modules, "faster_whisper", None)
+    installs a fake: a test that reaches the real ones would pass on a laptop and fail on the CI runner.
+
+    PyAV (av) is left alone: reading a sound file needs no hardware, model or network, and
+    tests/test_audio.py runs the real decoder."""
+    blocked = {"sounddevice", "faster_whisper"}
+    # Their submodules too, where one is loaded already (a test module imported the real library):
+    # `import faster_whisper.audio` is answered from sys.modules without a look at the parent.
+    for name in blocked | {name for name in sys.modules if name.split(".")[0] in blocked}:
+        monkeypatch.setitem(sys.modules, name, None)
 
 
 class FakeResponse:
