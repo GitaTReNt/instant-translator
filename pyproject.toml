@@ -1,0 +1,56 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "livesubs"
+version = "0.1.0"
+description = "Live captions and translation in a floating overlay: microphone -> speech recognition -> translation."
+readme = "README.md"
+requires-python = ">=3.10"
+license-files = ["LICENSE"]
+dependencies = [
+    "PyQt6>=6.6",
+    "numpy>=1.24",
+    "sounddevice>=0.4.6",
+    "requests>=2.31",
+    "faster-whisper>=1.0.0",
+    # PyAV reads the bench's recordings (m4a, mp3). faster-whisper installs it too; here it is used directly.
+    "av>=11",
+]
+
+[project.optional-dependencies]
+# Everything needed to run the tests and the linter.
+dev = ["pytest>=8.2", "ruff>=0.6"]
+
+[project.scripts]
+livesubs = "livesubs.main:main"
+livesubs-bench = "livesubs.bench:main"
+
+[tool.setuptools.packages.find]
+include = ["livesubs*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Lets `pytest` run from a clone that has the dependencies but not the package installed.
+pythonpath = ["."]
+addopts = "-ra"
+# A test that hangs prints every thread's stack after a minute instead of nothing at all. It is not
+# stopped: the CI jobs have a time limit for that.
+faulthandler_timeout = 60
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+# `pip install .` leaves a copy of the package in build/. Ruff skips it in a git checkout because
+# .gitignore lists it, but not in a tree without git metadata (an unpacked archive).
+extend-exclude = ["build"]
+
+[tool.ruff.lint]
+# pyflakes, the pycodestyle checks that catch real mistakes, and bugbear.
+# No line-length or formatting rules yet: applying them would rewrite ui.py wholesale.
+select = ["E4", "E7", "E9", "F", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+# ui.py packs several statements per line throughout (`a = X(); a.setRange(...)`).
+"livesubs/ui.py" = ["E701", "E702"]
