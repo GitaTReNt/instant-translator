@@ -98,7 +98,10 @@ class ScriptedRecognizer:
 
 
 def _is_number(value: Any) -> bool:
-    return isinstance(value, Real) and not isinstance(value, bool) and math.isfinite(value)
+    try:
+        return isinstance(value, Real) and not isinstance(value, bool) and math.isfinite(value)
+    except OverflowError:  # a whole number too large to be a time
+        return False
 
 
 def _is_list(value: Any) -> bool:
@@ -116,6 +119,9 @@ def check_script(script: Any) -> None:
     unknown = sorted(set(script) - _SCRIPT_KEYS)
     if unknown:
         raise ValueError(f"unknown key in the script: {', '.join(unknown)}")
+    for key in ("cost_s", "cost_rtf"):
+        if key in script and not (_is_number(script[key]) and script[key] >= 0):
+            raise ValueError(f"script: '{key}' must be a number, zero or more")
     segments = script.get("segments", ())
     if not _is_list(segments):
         raise ValueError("script: 'segments' must be a list")
@@ -136,6 +142,11 @@ def check_script(script: Any) -> None:
             for w in words
         )):
             raise ValueError(f"{where}: 'words' must be a list of [text, start, end]")
+        for j, (_, start, end) in enumerate(words):
+            if end < start:
+                raise ValueError(f"{where}: words[{j}] ends before it starts")
+            if start < seg["start"] - _EPS or end > seg["end"] + _EPS:
+                raise ValueError(f"{where}: words[{j}] lies outside the segment")
 
 
 class _WordTap:
@@ -473,6 +484,17 @@ def format_table(report: dict, text_width: int = 44) -> str:
     return "\n".join(lines)
 
 
+def _seconds(text: str) -> float:
+    """A length of time from the command line: a number, zero or more."""
+    try:
+        value = float(text)
+    except ValueError:
+        value = math.nan
+    if not (math.isfinite(value) and value >= 0):
+        raise argparse.ArgumentTypeError(f"{text!r} is not a number of seconds, zero or more")
+    return value
+
+
 def parse_set(pairs: Sequence[str]) -> dict:
     """--set KEY=VALUE overrides: KEY is a settings.json key, VALUE is JSON (or a bare string) of that key's type."""
     out = {}
@@ -529,7 +551,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     translation = parser.add_mutually_exclusive_group()
     translation.add_argument("--translate", action="store_true",
                              help="translate with the configured translator (default: no translation, recognition only)")
-    translation.add_argument("--translate-cost", metavar="SECONDS", type=float,
+    translation.add_argument("--translate-cost", metavar="SECONDS", type=_seconds,
                              help="stand-in translator that takes this long per caption: no key, no network")
     parser.add_argument("--script", metavar="PATH",
                         help="JSON script for a scripted recognizer in place of the speech model")
@@ -541,12 +563,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         settings = load_settings() if args.saved_settings else dict(DEFAULTS)
         settings.update(parse_set(args.set))
-        if args.translate and settings.get("translator_provider", "deepl") == "deepl" and not settings.get("deepl_key"):
+        provider = (settings.get("translator_provider") or "deepl").strip().lower()  # as build_translator reads it
+        if args.translate and provider == "deepl" and not settings.get("deepl_key"):
             # The app refuses to start like this; a run would report instant "translations" that all failed.
             raise ValueError("--translate with DeepL needs a key: use --saved-settings, choose another"
                              " translator_provider with --set, or measure with --translate-cost")
-        # The provider as build_translator reads it.
-        if args.translate and (settings.get("translator_provider") or "deepl").strip().lower() == "libretranslate":
+        if args.translate and provider == "libretranslate":
             # The app does not start like this either. A run would send every caption to MyMemory, the
             # client's fallback, and report those calls as LibreTranslate's.
             base = settings.get("libre_api_base", "http://127.0.0.1:5000")

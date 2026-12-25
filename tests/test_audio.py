@@ -353,6 +353,94 @@ def test_a_file_without_sound_in_it_is_refused(tmp_path):
             WavFileSource(str(unreadable), frozen_clock())
 
 
+def write_mp2(path, samples, rate=16000):
+    """An MPEG audio file, as lecture recorders write them. The encoder is part of FFmpeg itself."""
+    import av
+
+    with av.open(str(path), "w") as out:
+        stream = out.add_stream("mp2", rate=rate, layout="mono")
+        for at in range(0, len(samples) - 1151, 1152):  # the format's frames hold 1152 samples each
+            frame = av.AudioFrame.from_ndarray(samples[at:at + 1152].reshape(1, -1), format="s16", layout="mono")
+            frame.sample_rate = rate
+            out.mux(stream.encode(frame))
+        out.mux(stream.encode(None))
+    return path
+
+
+def said_about_the_file(caplog):
+    return [record.getMessage() for record in caplog.records if record.name == "livesubs.audio"]
+
+
+def test_junk_after_the_last_frame_does_not_cost_the_recording(tmp_path, caplog):
+    clean = write_mp2(tmp_path / "clean.mp2", swell(16000, pitch=300, seconds=2.0))
+    whole = read_pcm16(str(clean))
+    assert len(whole) // 2 >= 27 * 1152  # 27 full frames of the two seconds
+    assert said_about_the_file(caplog) == []  # nothing to say about a file that is sound
+
+    padded = tmp_path / "padded.mp2"
+    padded.write_bytes(clean.read_bytes() + b"\x00" * 1024)  # as a recorder or an interrupted copy leaves it
+
+    assert read_pcm16(str(padded)) == whole
+    (warning,) = said_about_the_file(caplog)
+    assert warning.startswith(f"Left out 1 damaged piece(s) of {padded}: ")
+
+
+def test_a_damaged_stretch_is_left_out_and_the_rest_is_read(tmp_path, caplog):
+    clean = write_mp2(tmp_path / "clean.mp2", swell(16000, pitch=300, seconds=2.0))
+    whole = read_pcm16(str(clean))
+    data = clean.read_bytes()
+    middle = len(data) // 2
+    damaged = tmp_path / "damaged.mp2"
+    damaged.write_bytes(data[:middle] + b"\xff" * 3000 + data[middle + 3000:])  # two of its 27 frames, and more
+
+    pcm = read_pcm16(str(damaged))
+
+    assert len(whole) * 0.8 < len(pcm) < len(whole)  # most of it, and not all of it
+    (warning,) = said_about_the_file(caplog)
+    assert "damaged piece(s) of" in warning and str(damaged) in warning
+    assert warning.endswith(f"{len(pcm) / 2 / 16000:.2f} s of sound could be read")
+
+
+def test_a_file_in_which_nothing_can_be_decoded_is_refused(tmp_path, monkeypatch):
+    class InvalidDataError(ValueError):
+        pass
+
+    class Packet:
+        def decode(self):
+            raise InvalidDataError("Invalid data found when processing input")
+
+    class Container:
+        streams = types.SimpleNamespace(audio=["the only stream"])
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def demux(self, stream):
+            return [Packet(), Packet()]
+
+    class Resampler:
+        def __init__(self, **kwargs):
+            pass
+
+        def resample(self, frame):
+            return []
+
+    stand_in = types.SimpleNamespace(
+        open=lambda path, **kwargs: Container(),
+        AudioResampler=Resampler,
+        error=types.SimpleNamespace(InvalidDataError=InvalidDataError),
+    )
+    monkeypatch.setitem(sys.modules, "av", stand_in)
+    path = tmp_path / "ruined.mp3"
+    path.write_bytes(b"")
+
+    with pytest.raises(ValueError, match="no sound could be decoded from .*ruined.mp3"):
+        read_pcm16(str(path))
+
+
 def test_a_missing_file_fails_when_the_source_is_built(tmp_path):
     with pytest.raises(FileNotFoundError):
         WavFileSource(str(tmp_path / "missing.wav"), frozen_clock())

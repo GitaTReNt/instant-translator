@@ -1,6 +1,7 @@
 """Where the audio comes from: the microphone, or a sound file replayed on a clock."""
 from __future__ import annotations
 
+import logging
 import queue
 import threading
 import wave
@@ -10,6 +11,8 @@ import numpy as np
 
 from livesubs.events import FRAME_BYTES, FRAME_MS, FRAME_SAMPLES, SAMPLE_RATE, AudioChunk
 from livesubs.interfaces import Clock
+
+log = logging.getLogger(__name__)
 
 
 def _float_to_pcm16(samples: np.ndarray) -> bytes:
@@ -92,10 +95,24 @@ def _decode_pcm16(path: str) -> bytes:
             raise ValueError(f"no audio stream in {path!r}")
         resampler = av.AudioResampler(format="s16", layout="mono", rate=SAMPLE_RATE)
         frames = []
-        for frame in container.decode(audio=0):
-            frames.extend(resampler.resample(frame))
+        damaged = 0
+        for packet in container.demux(container.streams.audio[0]):
+            try:
+                decoded = packet.decode()
+            except av.error.InvalidDataError:
+                # Junk after the last frame, or a stretch of a download that went wrong: the rest is still a recording.
+                damaged += 1
+                continue
+            for frame in decoded:
+                frames.extend(resampler.resample(frame))
         frames.extend(resampler.resample(None))  # the samples the resampler was still holding back
-    return b"".join(frame.to_ndarray().tobytes() for frame in frames)
+    pcm = b"".join(frame.to_ndarray().tobytes() for frame in frames)
+    if damaged:
+        if not pcm:
+            raise ValueError(f"no sound could be decoded from {path!r}")
+        log.warning("Left out %d damaged piece(s) of %s: %.2f s of sound could be read",
+                    damaged, path, len(pcm) / 2 / SAMPLE_RATE)
+    return pcm
 
 
 class WavFileSource:

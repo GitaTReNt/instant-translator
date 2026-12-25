@@ -366,11 +366,21 @@ def segment(**changes):
         ({"segments": [segment(words=[[" Hello", None, None]])]}, r"script: segments\[0\]: 'words' must be a list of"),
         ({"segments": [segment(words=[[1.0, 1.6, " Hello"]])]}, r"script: segments\[0\]: 'words' must be a list of"),
         ({"segments": [segment(words=" Hello")]}, r"script: segments\[0\]: 'words' must be a list of"),
+        ({"segments": [segment(start=10**400)]}, r"script: segments\[0\]: 'start' must be a number"),
+        ({"segments": [segment(), segment(words=[[" Hello", 1.0, 1.6], [" there.", 2.5, 1.6]])]},
+         r"script: segments\[1\]: words\[1\] ends before it starts"),
+        ({"segments": [segment(words=[[" Hello", 0.5, 1.6]])]}, r"script: segments\[0\]: words\[0\] lies outside the segment"),
+        ({"segments": [segment(words=[[" late.", 5.0, 6.0]])]}, r"script: segments\[0\]: words\[0\] lies outside the segment"),
+        ({"segments": [segment()], "cost_rtf": float("inf")}, "script: 'cost_rtf' must be a number, zero or more"),
+        ({"segments": [segment()], "cost_s": -0.5}, "script: 'cost_s' must be a number, zero or more"),
+        ({"segments": [segment()], "cost_s": "0.5"}, "script: 'cost_s' must be a number, zero or more"),
     ],
     ids=["a list for the script", "no list of segments", "segments by name", "an empty segment", "no text",
          "a number for the text", "no end", "no start", "times in quotes", "true for a time", "end before start",
          "not a number", "null for the words", "a word without its end", "a word without times", "a word back to front",
-         "a string for the words"],
+         "a string for the words", "a time beyond any number", "a word that ends before it starts",
+         "a word before its segment", "a word after its segment", "an endless cost", "a cost below zero",
+         "a cost in quotes"],
 )
 def test_a_mistake_in_a_script_is_refused_before_the_run_and_not_counted_as_failed_audio(wav, script, message):
     chunker = CountsFrames()
@@ -1142,6 +1152,11 @@ def picture(tmp_path):
         # DeepL without a key: the app refuses to start like this, and so does the bench.
         (lambda wav, script, tmp: [wav, "--script", script, "--translate"],
          "livesubs-bench: ValueError: --translate with DeepL needs a key"),
+        # Spelled as the translator factory also reads it.
+        (lambda wav, script, tmp: [wav, "--script", script, "--translate", "--set", "translator_provider= DeepL"],
+         "livesubs-bench: ValueError: --translate with DeepL needs a key"),
+        (lambda wav, script, tmp: [wav, "--script", script_with(tmp, words=[[" Hello", 1.6, 1.0]])],
+         "livesubs-bench: ValueError: script: segments[0]: words[0] ends before it starts"),
         (lambda wav, script, tmp: [wav, "--script", bad_script(tmp)],
          "livesubs-bench: ValueError: unknown key in the script: streaming"),
         (lambda wav, script, tmp: [wav, "--script", script_with(tmp, start=2.5, end=1.0)],
@@ -1163,7 +1178,8 @@ def picture(tmp_path):
         (lambda wav, script, tmp: [wav, "--script", script, "--json", str(tmp)],
          "livesubs-bench: IsADirectoryError: "),
     ],
-    ids=["missing audio", "bad value", "unknown setting", "translate without a key", "bad script", "times swapped",
+    ids=["missing audio", "bad value", "unknown setting", "translate without a key", "DeepL in capitals without a key",
+         "word times swapped", "bad script", "times swapped",
          "segment without text", "word without times", "missing script", "not a recording", "no audio in the file",
          "no folder for the report", "a folder for the report"],
 )
@@ -1319,6 +1335,15 @@ def test_python_m_livesubs_bench_passes_the_exit_status_on(tmp_path):
     assert result.returncode == 2
     assert result.stdout == ""
     assert result.stderr.startswith("livesubs-bench: FileNotFoundError: ") and result.stderr.count("\n") == 1
+
+
+@pytest.mark.parametrize("cost", ["inf", "nan", "-1", "soon"])
+def test_a_translate_cost_that_is_not_a_length_of_time_is_a_usage_error(wav, script_file, cost, capsys):
+    with pytest.raises(SystemExit) as stopped:
+        bench.main([wav, "--script", script_file, f"--translate-cost={cost}"])
+
+    assert stopped.value.code == 2
+    assert f"argument --translate-cost: {cost!r} is not a number of seconds, zero or more" in capsys.readouterr().err
 
 
 def test_translate_and_translate_cost_together_are_a_usage_error(wav, script_file, capsys):
