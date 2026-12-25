@@ -369,8 +369,8 @@ def segment(**changes):
         ({"segments": [segment(start=10**400)]}, r"script: segments\[0\]: 'start' must be a number"),
         ({"segments": [segment(), segment(words=[[" Hello", 1.0, 1.6], [" there.", 2.5, 1.6]])]},
          r"script: segments\[1\]: words\[1\] ends before it starts"),
-        ({"segments": [segment(words=[[" Hello", 0.5, 1.6]])]}, r"script: segments\[0\]: words\[0\] lies outside the segment"),
-        ({"segments": [segment(words=[[" late.", 5.0, 6.0]])]}, r"script: segments\[0\]: words\[0\] lies outside the segment"),
+        ({"segments": [segment(words=[[" everyone.", 1.6, 2.5], [" Hello", 1.0, 1.6]])]},
+         r"script: segments\[0\]: words\[1\] starts before the word it follows"),
         ({"segments": [segment()], "cost_rtf": float("inf")}, "script: 'cost_rtf' must be a number, zero or more"),
         ({"segments": [segment()], "cost_s": -0.5}, "script: 'cost_s' must be a number, zero or more"),
         ({"segments": [segment()], "cost_s": "0.5"}, "script: 'cost_s' must be a number, zero or more"),
@@ -379,7 +379,7 @@ def segment(**changes):
          "a number for the text", "no end", "no start", "times in quotes", "true for a time", "end before start",
          "not a number", "null for the words", "a word without its end", "a word without times", "a word back to front",
          "a string for the words", "a time beyond any number", "a word that ends before it starts",
-         "a word before its segment", "a word after its segment", "an endless cost", "a cost below zero",
+         "words out of order", "an endless cost", "a cost below zero",
          "a cost in quotes"],
 )
 def test_a_mistake_in_a_script_is_refused_before_the_run_and_not_counted_as_failed_audio(wav, script, message):
@@ -403,6 +403,39 @@ def test_a_script_may_leave_out_what_it_does_not_need(wav):
 
     assert bench.run_bench(wav, SETTINGS, script={"segments": []}, timer=frozen())["summary"]["captions"] == 0
     assert bench.run_bench(wav, SETTINGS, script={}, timer=frozen())["summary"]["captions"] == 0
+
+
+def test_word_times_may_reach_a_little_past_their_segment(wav):
+    # Whisper's own word times do: the first word can start before its segment, the last end after it.
+    script = {"segments": [
+        {"start": 1.0, "end": 2.5, "text": " Hello everyone.", "words": [[" Hello", 0.999, 1.6], [" everyone.", 1.6, 2.52]]},
+    ]}
+
+    report = bench.run_bench(wav, SETTINGS, script=script, timer=frozen())
+
+    assert [row["src"] for row in report["captions"]] == ["Hello everyone."]
+    assert report["run"]["failed_chunks"] == 0
+
+
+class BackToFrontRecognizer:
+    """A recognizer whose one transcript ends before it starts, as a real one may on a bad day."""
+
+    def accept(self, audio):
+        yield Transcript(" odd.", origin=audio.start, start=1.5, end=0.5, audio_end=audio.end)
+
+    def flush(self):
+        return iter(())
+
+
+def test_a_caption_that_ends_before_it_starts_gets_a_row_without_the_times_it_cannot_have(wav):
+    report = bench.run_bench(wav, SETTINGS, chunker=EveryN(100), recognizer=BackToFrontRecognizer(), timer=frozen())
+
+    rows = report["captions"]
+    assert rows and all(row["first_at_s"] is None and row["src_lag_s"] is None for row in rows)
+    json.dumps(report, allow_nan=False)  # a report with Infinity in it would not be JSON
+    line = next(line for line in bench.format_table(report).splitlines() if line.endswith("odd."))
+    heard, final = f"{rows[0]['audio_end_s']:.2f}", f"{rows[0]['src_at_s']:.2f}"
+    assert line.split()[2:6] == [heard, "-", final, "-"]  # no first showing and no lag
 
 
 def test_the_word_tap_hands_transcripts_on_unchanged_and_lazily_and_notes_each_word_once():
@@ -998,6 +1031,17 @@ def test_saved_settings_are_used_only_when_asked_for(wav, script_file, tmp_path,
 
     assert bench.main([wav, "--script", script_file, "--saved-settings", "--set", "max_sil_ms=400"]) == 0
     assert "chunker: EnergyVadChunker (min_chunk_ms=700, max_sil_ms=400, " in capsys.readouterr().out
+
+
+def test_a_saved_provider_that_is_not_text_does_not_stop_a_run_without_translation(
+    wav, script_file, tmp_path, monkeypatch, capsys
+):
+    saved = tmp_path / "settings.json"
+    saved.write_text(json.dumps({"translator_provider": 5}), encoding="utf-8")  # a settings file edited by hand
+    monkeypatch.setattr(settings, "SETTINGS_PATH", str(saved))
+
+    assert bench.main([wav, "--script", script_file, "--saved-settings"]) == 0
+    assert "translator: none" in capsys.readouterr().out
 
 
 def test_a_chunk_that_fails_gives_exit_status_1_and_still_a_report(wav, script_file, monkeypatch, capsys, caplog):

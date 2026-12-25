@@ -145,8 +145,8 @@ def check_script(script: Any) -> None:
         for j, (_, start, end) in enumerate(words):
             if end < start:
                 raise ValueError(f"{where}: words[{j}] ends before it starts")
-            if start < seg["start"] - _EPS or end > seg["end"] + _EPS:
-                raise ValueError(f"{where}: words[{j}] lies outside the segment")
+            if j and start < words[j - 1][1]:
+                raise ValueError(f"{where}: words[{j}] starts before the word it follows")
 
 
 class _WordTap:
@@ -275,7 +275,7 @@ def summarise(captions: Sequence[Caption], epoch: float, *, translated: bool = T
 
         centres = _slices(last.start, last.end)
         src_at = shown_src.at(centres)
-        first_at = float(src_at.min())  # finite: the caption's own final revision covers every slice
+        first_at = float(src_at.min())  # finite, unless the caption ends before it starts and so covers no slice
         i = int(np.searchsorted(spoken, last.start - _EPS))
         if i < len(spoken) and spoken[i] <= last.end + _EPS:
             # The recognizer timed its words: the caption's first word says it exactly. (A first
@@ -287,7 +287,7 @@ def summarise(captions: Sequence[Caption], epoch: float, *, translated: bool = T
             "start_s": rel(last.start),
             "end_s": rel(last.end),
             "audio_end_s": rel(src.audio_end),
-            "first_at_s": rel(first_at),
+            "first_at_s": rel(first_at) if math.isfinite(first_at) else None,
             "src_at_s": rel(src.emitted_at),
             "tgt_at_s": None if done is None else rel(done.emitted_at),
             "src_lag_s": _mean(src_at - centres),
@@ -461,8 +461,11 @@ def format_table(report: dict, text_width: int = 44) -> str:
         if len(text) > text_width:
             text = text[:text_width - 1] + "…"
         mark = "*" if r["closed_by_flush"] else " "
-        lines.append(f"{r['id']:>3} {r['start_s']:>7.2f}-{r['end_s']:<7.2f} {r['audio_end_s']:>7.2f} {r['first_at_s']:>7.2f}"
-                     f" {r['src_at_s']:>7.2f}{mark} {r['src_lag_s']:>6.2f} {transl:>7}  {text}")
+        # A caption that ends before it starts covers no moment of speech: nothing to say about when it showed.
+        first = "-" if r["first_at_s"] is None else f"{r['first_at_s']:.2f}"
+        lag = "-" if r["src_lag_s"] is None else f"{r['src_lag_s']:.2f}"
+        lines.append(f"{r['id']:>3} {r['start_s']:>7.2f}-{r['end_s']:<7.2f} {r['audio_end_s']:>7.2f} {first:>7}"
+                     f" {r['src_at_s']:>7.2f}{mark} {lag:>6} {transl:>7}  {text}")
     lines += ["", f"{'seconds':<34}{'n':>6}" + "".join(f"{k:>7}" for k in _STAT_KEYS)]
     for key, label in _SUMMARY_ROWS:
         s = summary[key]
@@ -563,7 +566,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         settings = load_settings() if args.saved_settings else dict(DEFAULTS)
         settings.update(parse_set(args.set))
-        provider = (settings.get("translator_provider") or "deepl").strip().lower()  # as build_translator reads it
+        provider = settings.get("translator_provider") or "deepl"
+        provider = provider.strip().lower() if isinstance(provider, str) else ""  # as build_translator reads it
         if args.translate and provider == "deepl" and not settings.get("deepl_key"):
             # The app refuses to start like this; a run would report instant "translations" that all failed.
             raise ValueError("--translate with DeepL needs a key: use --saved-settings, choose another"

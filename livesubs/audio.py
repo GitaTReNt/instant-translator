@@ -94,14 +94,26 @@ def _decode_pcm16(path: str) -> bytes:
         if not container.streams.audio:
             raise ValueError(f"no audio stream in {path!r}")
         resampler = av.AudioResampler(format="s16", layout="mono", rate=SAMPLE_RATE)
+        stream = container.streams.audio[0]
+        packets = container.demux(stream)
         frames = []
         damaged = 0
-        for packet in container.demux(container.streams.audio[0]):
+        reading = True
+        while reading:
+            # Junk after the last frame, or a stretch of a download that went wrong: FFmpeg turns such a piece
+            # down with one error or another, and the rest is still a recording.
             try:
-                decoded = packet.decode()
-            except av.error.InvalidDataError:
-                # Junk after the last frame, or a stretch of a download that went wrong: the rest is still a recording.
-                damaged += 1
+                packet = next(packets, None)
+            except av.error.FFmpegError as e:
+                damaged, why = damaged + 1, e
+                packet = None  # the file itself cannot be read past this point
+            reading = packet is not None
+            try:
+                # At the end, None hands over what the decoder was still holding.
+                decoded = packet.decode() if reading else stream.codec_context.decode(None)
+            except av.error.FFmpegError as e:
+                if reading:  # at the end it only says that nothing was held back
+                    damaged, why = damaged + 1, e
                 continue
             for frame in decoded:
                 frames.extend(resampler.resample(frame))
@@ -109,7 +121,7 @@ def _decode_pcm16(path: str) -> bytes:
     pcm = b"".join(frame.to_ndarray().tobytes() for frame in frames)
     if damaged:
         if not pcm:
-            raise ValueError(f"no sound could be decoded from {path!r}")
+            raise ValueError(f"no sound could be decoded from {path!r}: {why}")
         log.warning("Left out %d damaged piece(s) of %s: %.2f s of sound could be read",
                     damaged, path, len(pcm) / 2 / SAMPLE_RATE)
     return pcm

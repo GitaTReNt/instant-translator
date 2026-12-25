@@ -401,16 +401,61 @@ def test_a_damaged_stretch_is_left_out_and_the_rest_is_read(tmp_path, caplog):
     assert warning.endswith(f"{len(pcm) / 2 / 16000:.2f} s of sound could be read")
 
 
+def write_encoded(path, codec, samples, rate=16000):
+    """The samples in a format that FFmpeg's own encoder for `codec` writes, in the container the name asks for."""
+    import av
+
+    with av.open(str(path), "w") as out:
+        stream = out.add_stream(codec, rate=rate, layout="mono")
+        whole = av.AudioFrame.from_ndarray(samples.reshape(1, -1), format="s16", layout="mono")
+        whole.sample_rate = rate
+        pieces = av.AudioResampler(format=stream.codec_context.format, layout="mono", rate=rate,
+                                   frame_size=stream.codec_context.frame_size or None)
+        for frame in pieces.resample(whole) + pieces.resample(None):
+            out.mux(stream.encode(frame))
+        out.mux(stream.encode(None))
+    return path
+
+
+def test_damage_that_ffmpeg_reports_in_other_ways_is_left_out_too(tmp_path, caplog):
+    # In a phone's m4a, the packets after a damaged one fail with errors of other kinds than the first.
+    clean = write_encoded(tmp_path / "clean.m4a", "aac", swell(16000, pitch=300, seconds=4.0))
+    whole = read_pcm16(str(clean))
+    data = clean.read_bytes()
+    middle = len(data) // 2
+    damaged = tmp_path / "damaged.m4a"
+    damaged.write_bytes(data[:middle] + b"\xff" * 3000 + data[middle + 3000:])
+
+    pcm = read_pcm16(str(damaged))
+
+    assert len(whole) * 0.5 < len(pcm) < len(whole)
+    (warning,) = said_about_the_file(caplog)
+    assert "damaged piece(s) of" in warning and str(damaged) in warning
+
+
+def test_a_file_that_cannot_be_read_past_some_point_keeps_what_came_before(tmp_path, caplog):
+    # Here it is not a packet that is refused: the file's own structure ends in junk.
+    clean = write_encoded(tmp_path / "clean.wv", "wavpack", swell(16000, pitch=300, seconds=2.0))
+    whole = read_pcm16(str(clean))
+    assert said_about_the_file(caplog) == []
+    padded = tmp_path / "padded.wv"
+    padded.write_bytes(clean.read_bytes() + b"\x00" * 1024)
+
+    assert read_pcm16(str(padded)) == whole
+    (warning,) = said_about_the_file(caplog)
+    assert warning.startswith(f"Left out 1 damaged piece(s) of {padded}: ")
+
+
 def test_a_file_in_which_nothing_can_be_decoded_is_refused(tmp_path, monkeypatch):
-    class InvalidDataError(ValueError):
+    class FFmpegError(Exception):
         pass
 
-    class Packet:
-        def decode(self):
-            raise InvalidDataError("Invalid data found when processing input")
+    class Refusing:
+        def decode(self, packet=None):
+            raise FFmpegError("Invalid data found when processing input")
 
     class Container:
-        streams = types.SimpleNamespace(audio=["the only stream"])
+        streams = types.SimpleNamespace(audio=[types.SimpleNamespace(codec_context=Refusing())])
 
         def __enter__(self):
             return self
@@ -419,7 +464,7 @@ def test_a_file_in_which_nothing_can_be_decoded_is_refused(tmp_path, monkeypatch
             return False
 
         def demux(self, stream):
-            return [Packet(), Packet()]
+            return iter([Refusing(), Refusing()])
 
     class Resampler:
         def __init__(self, **kwargs):
@@ -431,13 +476,13 @@ def test_a_file_in_which_nothing_can_be_decoded_is_refused(tmp_path, monkeypatch
     stand_in = types.SimpleNamespace(
         open=lambda path, **kwargs: Container(),
         AudioResampler=Resampler,
-        error=types.SimpleNamespace(InvalidDataError=InvalidDataError),
+        error=types.SimpleNamespace(FFmpegError=FFmpegError),
     )
     monkeypatch.setitem(sys.modules, "av", stand_in)
     path = tmp_path / "ruined.mp3"
     path.write_bytes(b"")
 
-    with pytest.raises(ValueError, match="no sound could be decoded from .*ruined.mp3"):
+    with pytest.raises(ValueError, match="no sound could be decoded from .*ruined.mp3.: Invalid data found"):
         read_pcm16(str(path))
 
 
